@@ -24,12 +24,20 @@ pub async fn get_mails(
     config: &Configuration,
     imap_folder: &String,
 ) -> Result<HashMap<String, Mail>> {
+    let imap_user = config
+        .imap_user
+        .as_ref()
+        .context("IMAP_USER is required for IMAP mail source")?;
+    let imap_password = config
+        .imap_password
+        .as_ref()
+        .context("IMAP_PASSWORD is required for IMAP mail source")?;
     let client = create_client(config)
         .await
         .context("Failed to create IMAP client")?;
 
     let mut session = client
-        .login(&config.imap_user, &config.imap_password)
+        .login(imap_user, imap_password)
         .await
         .map_err(|e| e.0)
         .context("Failed to log in and create IMAP session")?;
@@ -60,7 +68,7 @@ pub async fn get_mails(
             let mail = extract_metadata(
                 &fetched,
                 config.max_mail_size as usize,
-                &config.imap_user,
+                imap_user,
                 imap_folder,
             )
             .context("Unable to extract mail metadata")?;
@@ -181,7 +189,11 @@ pub async fn get_mails(
 async fn create_client(
     config: &Configuration,
 ) -> Result<Client<Either<TcpStream, TlsStream<TcpStream>>>> {
-    let host_port = format!("{}:{}", config.imap_host.as_str(), config.imap_port);
+    let imap_host = config
+        .imap_host
+        .as_ref()
+        .context("IMAP_HOST is required for IMAP mail source")?;
+    let host_port = format!("{}:{}", imap_host.as_str(), config.imap_port);
     let addrs = host_port
         .to_socket_addrs()
         .context("Failed to convert host name and port to socket address")?
@@ -272,8 +284,12 @@ async fn create_tls_stream(
     let connector = TlsConnector::from(Arc::new(client_config));
     debug!("Created TLS connector");
 
-    let dns_name = ServerName::try_from(config.imap_host.clone())
-        .context("Failed to get DNS name from host")?;
+    let imap_host = config
+        .imap_host
+        .as_ref()
+        .context("IMAP_HOST is required for IMAP mail source")?;
+    let dns_name =
+        ServerName::try_from(imap_host.clone()).context("Failed to get DNS name from host")?;
     debug!("Got DNS name: {dns_name:?}");
 
     let tls_stream = connector

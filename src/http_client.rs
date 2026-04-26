@@ -21,6 +21,16 @@ pub async fn http_request(
     headers: &HashMap<String, String>,
     body: Vec<u8>,
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
+    http_request_with_max_response_size(method, url, headers, body, 1024 * 1024).await
+}
+
+pub async fn http_request_with_max_response_size(
+    method: Method,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: Vec<u8>,
+    max_response_size: usize,
+) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
     // Parse and check URI
     let uri = url.parse::<Uri>().context("Failed to parse URL")?;
     let scheme = uri.scheme().context("URL has no scheme")?;
@@ -91,7 +101,7 @@ pub async fn http_request(
         if let Some(chunk) = frame.data_ref() {
             body.extend_from_slice(chunk);
         }
-        if body.len() > 1024 * 1024 {
+        if body.len() > max_response_size {
             bail!("HTTP response too big");
         }
     }

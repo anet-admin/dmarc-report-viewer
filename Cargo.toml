@@ -40,3 +40,6 @@ tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "signal", "
 async-imap = { version = "0.11", default-features = false, features = ["runtime-tokio"] }
 chrono = { version = "0.4.20", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "env", "usage", "suggestions"] }
+jsonwebtoken = { version = "10.3.0", features = ["rust_crypto"] }
+rand = "0.10.1"
+hmac = "0.13.0"

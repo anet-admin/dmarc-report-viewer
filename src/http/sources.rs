@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::IntoResponse;
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -139,7 +140,7 @@ pub async fn handler(State(state): State<Arc<Mutex<AppState>>>) -> impl IntoResp
         .collect();
 
     // Sort descending by count
-    sources.sort_by(|a, b| b.details.count.cmp(&a.details.count));
+    sources.sort_by_key(|source| Reverse(source.details.count));
 
     let json = serde_json::to_string(&sources).expect("Failed to serialize sources as JSON");
     (

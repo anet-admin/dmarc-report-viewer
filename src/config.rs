@@ -10,17 +10,21 @@ pub const HTTP_DEFAULT_BINDING: &str = "0.0.0.0";
 #[derive(Parser, Clone)]
 #[command(version, about, long_about = None)]
 pub struct Configuration {
+    /// Mail source used to fetch DMARC and SMTP TLS reports.
+    #[arg(long, env, default_value = "imap")]
+    pub mail_source: MailSource,
+
     /// Host name or domain of the IMAP server with the DMARC reports inbox
     #[arg(long, env)]
-    pub imap_host: String,
+    pub imap_host: Option<String>,
 
     /// User name of the IMAP inbox with the DMARC reports
     #[arg(long, env)]
-    pub imap_user: String,
+    pub imap_user: Option<String>,
 
     /// Password of the IMAP inbox with the DMARC reports
     #[arg(long, env)]
-    pub imap_password: String,
+    pub imap_password: Option<String>,
 
     /// TLS encrypted port of the IMAP server
     #[arg(long, env, default_value_t = 993)]
@@ -88,6 +92,46 @@ pub struct Configuration {
     #[arg(long, env)]
     pub imap_check_schedule: Option<Schedule>,
 
+    /// Microsoft Graph authentication mode.
+    #[arg(long, env, default_value = "managed-identity")]
+    pub graph_auth_mode: GraphAuthMode,
+
+    /// Entra ID tenant ID used for Microsoft Graph client-secret authentication.
+    #[arg(long, env)]
+    pub graph_tenant_id: Option<String>,
+
+    /// Client/application ID used for Microsoft Graph authentication.
+    /// For managed identity this is optional and selects a user-assigned identity when set.
+    #[arg(long, env)]
+    pub graph_client_id: Option<String>,
+
+    /// Client secret used for Microsoft Graph client-secret authentication.
+    #[arg(long, env)]
+    pub graph_client_secret: Option<String>,
+
+    /// Mailbox user principal name or ID to read with Microsoft Graph.
+    #[arg(long, env)]
+    pub graph_mailbox: Option<String>,
+
+    /// Microsoft Graph mail folder, used to look for all kinds of reports.
+    /// Will be only used if the dedicated folders for TLS and DMARC are not set!
+    #[arg(long, env, default_value = "inbox")]
+    pub graph_folder: String,
+
+    /// Optional Microsoft Graph mail folder used only for DMARC reports.
+    /// Will disable the normal default folder when set.
+    #[arg(long, env)]
+    pub graph_folder_dmarc: Option<String>,
+
+    /// Optional Microsoft Graph mail folder used only for SMTP TLS reports.
+    /// Will disable the normal default folder when set.
+    #[arg(long, env)]
+    pub graph_folder_tls: Option<String>,
+
+    /// Authentication mode used to protect the Web UI.
+    #[arg(long, env, default_value = "basic")]
+    pub web_auth_mode: WebAuthMode,
+
     /// Embedded HTTP server port for web UI.
     /// Needs to be bigger than 0 because for 0 a random port will be used!
     #[arg(long, env, default_value_t = HTTP_DEFAULT_PORT)]
@@ -108,7 +152,40 @@ pub struct Configuration {
     /// Password for the HTTP server basic auth login.
     /// Use empty string to disable (not recommended).
     #[arg(long, env)]
-    pub http_server_password: String,
+    pub http_server_password: Option<String>,
+
+    /// Entra ID tenant ID used for Web UI sign-in.
+    #[arg(long, env)]
+    pub entra_tenant_id: Option<String>,
+
+    /// Entra ID client/application ID used for Web UI sign-in.
+    #[arg(long, env)]
+    pub entra_client_id: Option<String>,
+
+    /// Entra ID client secret used for Web UI sign-in.
+    #[arg(long, env)]
+    pub entra_client_secret: Option<String>,
+
+    /// Redirect URI registered for the Entra ID Web UI app.
+    #[arg(long, env)]
+    pub entra_redirect_uri: Option<String>,
+
+    /// Secret used to sign Web UI authentication cookies.
+    #[arg(long, env)]
+    pub entra_session_secret: Option<String>,
+
+    /// Optional comma-separated Entra app roles required to access the Web UI.
+    #[arg(long, env)]
+    pub entra_required_roles: Option<String>,
+
+    /// Optional tenant ID that ID tokens must contain. Defaults to ENTRA_TENANT_ID.
+    #[arg(long, env)]
+    pub entra_allowed_tenant_id: Option<String>,
+
+    /// Allow Entra auth cookies over plain HTTP.
+    /// Intended for local development only.
+    #[arg(long, env)]
+    pub entra_allow_insecure_http: bool,
 
     /// Enable automatic HTTPS encryption using Let's Encrypt certificates.
     /// This will replace the HTTP protocol on the configured HTTP port with HTTPS.
@@ -199,18 +276,24 @@ pub struct Configuration {
 
 impl Configuration {
     pub fn new() -> Self {
-        Configuration::parse()
+        let config = Configuration::parse();
+        if let Err(err) = config.validate() {
+            eprintln!("Invalid configuration: {err}");
+            std::process::exit(2);
+        }
+        config
     }
 
     pub fn log(&self) {
         info!("Log Level: {}", self.log_level);
 
-        info!("IMAP Host: {}", self.imap_host);
+        info!("Mail Source: {:?}", self.mail_source);
+        info!("IMAP Host: {:?}", self.imap_host);
         info!("IMAP Port: {}", self.imap_port);
         info!("IMAP STARTTLS: {}", self.imap_starttls);
         info!("IMAP TLS CA Certificate File: {:?}", self.imap_tls_ca_certs);
         info!("IMAP TLS Disabled: {}", self.imap_disable_tls);
-        info!("IMAP User: {}", self.imap_user);
+        info!("IMAP User: {:?}", self.imap_user);
         info!("IMAP Folder: {}", self.imap_folder);
         info!("IMAP DMARC Folder: {:?}", self.imap_folder_dmarc);
         info!("IMAP TLS Folder: {:?}", self.imap_folder_tls);
@@ -226,9 +309,90 @@ impl Configuration {
         info!("IMAP Chunk Size: {}", self.imap_chunk_size);
         info!("IMAP Timeout: {}", self.imap_timeout);
 
+        info!("Graph Auth Mode: {:?}", self.graph_auth_mode);
+        info!(
+            "Graph Tenant ID: {}",
+            if self.graph_tenant_id.is_some() {
+                "Set"
+            } else {
+                "None"
+            }
+        );
+        info!(
+            "Graph Client ID: {}",
+            if self.graph_client_id.is_some() {
+                "Set"
+            } else {
+                "None"
+            }
+        );
+        info!(
+            "Graph Client Secret: {}",
+            if self.graph_client_secret.is_some() {
+                "Hidden"
+            } else {
+                "None"
+            }
+        );
+        info!("Graph Mailbox: {:?}", self.graph_mailbox);
+        info!("Graph Folder: {}", self.graph_folder);
+        info!("Graph DMARC Folder: {:?}", self.graph_folder_dmarc);
+        info!("Graph TLS Folder: {:?}", self.graph_folder_tls);
+
+        info!("Web Auth Mode: {:?}", self.web_auth_mode);
         info!("HTTP Binding: {}", self.http_server_binding);
         info!("HTTP Port: {}", self.http_server_port);
         info!("HTTP User: {}", self.http_server_user);
+        info!(
+            "HTTP Password: {}",
+            if self.http_server_password.is_some() {
+                "Hidden"
+            } else {
+                "None"
+            }
+        );
+        info!(
+            "Entra Tenant ID: {}",
+            if self.entra_tenant_id.is_some() {
+                "Set"
+            } else {
+                "None"
+            }
+        );
+        info!(
+            "Entra Client ID: {}",
+            if self.entra_client_id.is_some() {
+                "Set"
+            } else {
+                "None"
+            }
+        );
+        info!(
+            "Entra Client Secret: {}",
+            if self.entra_client_secret.is_some() {
+                "Hidden"
+            } else {
+                "None"
+            }
+        );
+        info!("Entra Redirect URI: {:?}", self.entra_redirect_uri);
+        info!(
+            "Entra Session Secret: {}",
+            if self.entra_session_secret.is_some() {
+                "Hidden"
+            } else {
+                "None"
+            }
+        );
+        info!("Entra Required Roles: {:?}", self.entra_required_roles);
+        info!(
+            "Entra Allowed Tenant ID: {:?}",
+            self.entra_allowed_tenant_id
+        );
+        info!(
+            "Entra Allow Insecure HTTP: {}",
+            self.entra_allow_insecure_http
+        );
 
         info!("HTTPS Enabled: {}", self.https_auto_cert);
         info!("HTTPS Domain: {:?}", self.https_auto_cert_domain);
@@ -261,6 +425,58 @@ impl Configuration {
             }
         );
     }
+
+    fn validate(&self) -> Result<(), String> {
+        match self.mail_source {
+            MailSource::Imap => {
+                required("IMAP_HOST", &self.imap_host)?;
+                required("IMAP_USER", &self.imap_user)?;
+                required("IMAP_PASSWORD", &self.imap_password)?;
+            }
+            MailSource::Graph => {
+                required("GRAPH_MAILBOX", &self.graph_mailbox)?;
+                match self.graph_auth_mode {
+                    GraphAuthMode::ManagedIdentity => {}
+                    GraphAuthMode::ClientSecret => {
+                        required("GRAPH_TENANT_ID", &self.graph_tenant_id)?;
+                        required("GRAPH_CLIENT_ID", &self.graph_client_id)?;
+                        required("GRAPH_CLIENT_SECRET", &self.graph_client_secret)?;
+                    }
+                }
+            }
+        }
+        if self.web_auth_mode == WebAuthMode::Entra {
+            required("ENTRA_TENANT_ID", &self.entra_tenant_id)?;
+            required("ENTRA_CLIENT_ID", &self.entra_client_id)?;
+            required("ENTRA_CLIENT_SECRET", &self.entra_client_secret)?;
+            required("ENTRA_REDIRECT_URI", &self.entra_redirect_uri)?;
+            required("ENTRA_SESSION_SECRET", &self.entra_session_secret)?;
+            let redirect_uri = self.entra_redirect_uri.as_ref().expect("validated");
+            if redirect_uri.starts_with("http://") && !self.entra_allow_insecure_http {
+                return Err(String::from(
+                    "ENTRA_ALLOW_INSECURE_HTTP=true is required when ENTRA_REDIRECT_URI uses plain HTTP",
+                ));
+            }
+            let secret = self.entra_session_secret.as_ref().expect("validated");
+            if secret.len() < 32 {
+                return Err(String::from(
+                    "ENTRA_SESSION_SECRET must be at least 32 characters",
+                ));
+            }
+        }
+        if self.web_auth_mode == WebAuthMode::Basic {
+            required("HTTP_SERVER_PASSWORD", &self.http_server_password)?;
+        }
+        Ok(())
+    }
+}
+
+fn required(name: &str, value: &Option<String>) -> Result<(), String> {
+    if value.as_ref().is_some_and(|v| !v.is_empty()) {
+        Ok(())
+    } else {
+        Err(format!("{name} is required"))
+    }
 }
 
 #[derive(Clone, ValueEnum, Debug, Default)]
@@ -282,4 +498,25 @@ impl ImapBodyRequest {
             ImapBodyRequest::Body => String::from("BODY[]"),
         }
     }
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug, Default)]
+pub enum MailSource {
+    #[default]
+    Imap,
+    Graph,
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug, Default)]
+pub enum GraphAuthMode {
+    #[default]
+    ManagedIdentity,
+    ClientSecret,
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug, Default, PartialEq, Eq)]
+pub enum WebAuthMode {
+    #[default]
+    Basic,
+    Entra,
 }

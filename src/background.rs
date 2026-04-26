@@ -1,6 +1,7 @@
-use crate::config::Configuration;
+use crate::config::{Configuration, MailSource};
+use crate::graph::get_mails as get_graph_mails;
 use crate::hasher::create_hash;
-use crate::imap::get_mails;
+use crate::imap::get_mails as get_imap_mails;
 use crate::state::{
     AppState, DmarcReportWithMailId, FileType, ReportParsingError, TlsReportWithMailId,
 };
@@ -80,26 +81,53 @@ async fn bg_update(
     start: &Instant,
 ) -> Result<Vec<String>> {
     let mut mails = BTreeMap::new();
-    if let Some(dmarc_folder) = config.imap_folder_dmarc.as_ref() {
-        mails.extend(
-            get_mails(config, dmarc_folder)
-                .await
-                .context("Failed to get mails from DMARC folder")?,
-        );
-    }
-    if let Some(tls_folder) = config.imap_folder_tls.as_ref() {
-        mails.extend(
-            get_mails(config, tls_folder)
-                .await
-                .context("Failed to get mails from TLS folder")?,
-        );
-    }
-    if config.imap_folder_dmarc.is_none() && config.imap_folder_tls.is_none() {
-        mails.extend(
-            get_mails(config, &config.imap_folder)
-                .await
-                .context("Failed to get mails")?,
-        );
+    match config.mail_source {
+        MailSource::Imap => {
+            if let Some(dmarc_folder) = config.imap_folder_dmarc.as_ref() {
+                mails.extend(
+                    get_imap_mails(config, dmarc_folder)
+                        .await
+                        .context("Failed to get mails from DMARC folder")?,
+                );
+            }
+            if let Some(tls_folder) = config.imap_folder_tls.as_ref() {
+                mails.extend(
+                    get_imap_mails(config, tls_folder)
+                        .await
+                        .context("Failed to get mails from TLS folder")?,
+                );
+            }
+            if config.imap_folder_dmarc.is_none() && config.imap_folder_tls.is_none() {
+                mails.extend(
+                    get_imap_mails(config, &config.imap_folder)
+                        .await
+                        .context("Failed to get mails")?,
+                );
+            }
+        }
+        MailSource::Graph => {
+            if let Some(dmarc_folder) = config.graph_folder_dmarc.as_ref() {
+                mails.extend(
+                    get_graph_mails(config, dmarc_folder)
+                        .await
+                        .context("Failed to get mails from Graph DMARC folder")?,
+                );
+            }
+            if let Some(tls_folder) = config.graph_folder_tls.as_ref() {
+                mails.extend(
+                    get_graph_mails(config, tls_folder)
+                        .await
+                        .context("Failed to get mails from Graph TLS folder")?,
+                );
+            }
+            if config.graph_folder_dmarc.is_none() && config.graph_folder_tls.is_none() {
+                mails.extend(
+                    get_graph_mails(config, &config.graph_folder)
+                        .await
+                        .context("Failed to get mails from Graph")?,
+                );
+            }
+        }
     }
 
     let mut xml_files = BTreeMap::new();

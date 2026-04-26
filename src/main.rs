@@ -7,6 +7,7 @@ mod dmarc;
 mod dns_client;
 mod dns_client_cached;
 mod geolocate;
+mod graph;
 mod hasher;
 mod health_check;
 mod http;
@@ -16,6 +17,7 @@ mod mail;
 mod state;
 mod tls;
 mod unpack;
+mod web_auth;
 mod web_hook;
 mod whois;
 

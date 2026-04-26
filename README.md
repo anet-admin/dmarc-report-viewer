@@ -142,13 +142,19 @@ If you have an exotic network setup this might fail and you need to override or 
 Feel free to create an issue in this case!
 
 ### Microsoft 365 / Entra ID / Exchange
-Microsoft does not allow simple password-based authentication.
-If you receive your DMARC or SMTP TLS reports via MS mail address,
-you will not be able to use this tool directly, since it only supports password-based authentication.
+Microsoft 365 mailboxes can be read directly with Microsoft Graph by setting `MAIL_SOURCE=graph`.
+This mode is intended for headless containers and supports managed identity in Azure and
+client-secret credentials for local development.
 
-But you can use other software like [DavMail](https://davmail.sourceforge.net/) to create
-an local IMAP proxy that takes care of the authentication and provides an IMAP with password-based access.
-You can find more information and an example configuration [here](ms-365/README.md).
+For least-privilege deployments, grant the application Microsoft Graph `Mail.Read` application
+permission and restrict mailbox access in Exchange Online to the single mailbox that receives
+DMARC and SMTP TLS reports. You can find more information and public-safe example configuration
+[here](ms-365/graph.md).
+
+To protect the Web UI with Microsoft Entra ID sign-in instead of Basic Auth, see
+[the Web UI Entra authentication guide](ms-365/web-auth.md).
+
+The older DavMail IMAP proxy example remains available [here](ms-365/README.md).
 
 ## Build from Source
 1. Install Rust toolchain (see https://rustup.rs/)

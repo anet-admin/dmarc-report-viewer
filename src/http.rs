@@ -7,12 +7,13 @@ mod static_files;
 mod summary;
 mod tls_reports;
 
-use crate::config::Configuration;
+use crate::config::{Configuration, WebAuthMode};
 use crate::state::AppState;
+use crate::web_auth;
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Extension, Request};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -33,10 +34,16 @@ use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 pub async fn run_http_server(config: &Configuration, state: Arc<Mutex<AppState>>) -> Result<()> {
-    if config.http_server_password.is_empty() {
+    if config.web_auth_mode == WebAuthMode::Basic
+        && config
+            .http_server_password
+            .as_deref()
+            .unwrap_or("")
+            .is_empty()
+    {
         warn!("Detected empty password: Basic Authentication will be disabled")
     }
-    let make_service = Router::new()
+    let protected_routes = Router::new()
         .route("/summary", get(summary::handler))
         .route("/mails", get(mails::list_handler))
         .route("/mails/{id}", get(mails::single_handler))
@@ -56,12 +63,25 @@ pub async fn run_http_server(config: &Configuration, state: Arc<Mutex<AppState>>
         .route("/build", get(build))
         .route("/metrics", get(metrics::handler))
         .route("/", get(static_files::handler)) // index.html
-        .route("/{*filepath}", get(static_files::handler)) // all other files
-        .route_layer(middleware::from_fn_with_state(
+        .route("/{*filepath}", get(static_files::handler)); // all other files
+
+    let protected_routes = match config.web_auth_mode {
+        WebAuthMode::Basic => protected_routes.route_layer(middleware::from_fn_with_state(
             config.clone(),
             basic_auth_middleware,
-        ))
+        )),
+        WebAuthMode::Entra => protected_routes.route_layer(middleware::from_fn_with_state(
+            config.clone(),
+            web_auth::entra_auth_middleware,
+        )),
+    };
+
+    let make_service = protected_routes
+        .route("/auth/login", get(web_auth::login))
+        .route("/auth/callback", get(web_auth::callback))
+        .route("/auth/logout", get(web_auth::logout))
         .route("/health", get(health)) // After auth middleware so its unprotected!
+        .layer(Extension(config.clone()))
         .with_state(state.clone())
         .into_make_service();
 
@@ -192,7 +212,8 @@ async fn basic_auth_middleware(
     next: Next,
 ) -> Response {
     // Password empty means basic auth is disabled
-    if config.http_server_password.is_empty() {
+    let http_server_password = config.http_server_password.as_deref().unwrap_or("");
+    if http_server_password.is_empty() {
         return next.run(request).await;
     }
 
@@ -225,7 +246,7 @@ async fn basic_auth_middleware(
     let Some((user, password)) = string.split_once(':') else {
         return bad_request;
     };
-    if user == config.http_server_user && password == config.http_server_password {
+    if user == config.http_server_user && password == http_server_password {
         next.run(request).await
     } else {
         unauthorized
