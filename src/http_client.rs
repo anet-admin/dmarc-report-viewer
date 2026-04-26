@@ -48,6 +48,11 @@ pub async fn http_request_with_max_response_size(
     } else {
         80 // HTTP
     };
+    let host_header = if uri.port_u16().is_some() {
+        format!("{host}:{port}")
+    } else {
+        host.clone()
+    };
 
     // Open a TCP or TLS connection to the remote host
     let stream = create_stream(&host, port, *scheme == Scheme::HTTPS)
@@ -71,7 +76,7 @@ pub async fn http_request_with_max_response_size(
     let mut req_builder = Request::builder()
         .uri(uri)
         .method(method)
-        .header(hyper::header::HOST, host);
+        .header(hyper::header::HOST, host_header);
 
     // Append any custom headers
     for (key, val) in headers {
