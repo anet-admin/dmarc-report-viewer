@@ -30,6 +30,17 @@ Web UI authentication is configured separately. By default the app uses Basic Au
 `HTTP_SERVER_PASSWORD`. To use Microsoft Entra ID sign-in for the Web UI, set `WEB_AUTH_MODE=entra`
 and follow [the Web UI Entra authentication guide](web-auth.md).
 
+### ID Reference
+
+The Graph mail reader identity is separate from the Web UI sign-in app.
+
+- `GRAPH_TENANT_ID`: Microsoft Entra tenant/directory ID. Required only for `GRAPH_AUTH_MODE=client-secret`.
+- `GRAPH_CLIENT_ID`: For `client-secret`, the mail reader app registration's application/client ID. For user-assigned managed identity, the managed identity client ID. Do not set this for system-assigned managed identity.
+- `GRAPH_CLIENT_SECRET`: Client secret from the mail reader app registration. Required only for `client-secret`.
+- `GRAPH_MAILBOX`: User principal name or mailbox SMTP address to read, such as `dmarc-reports@example.com`.
+
+For Exchange mailbox scoping, `AppId` means application/client ID, while `ObjectId` means the Enterprise Application/service principal object ID.
+
 Minimum local development settings with client-secret auth:
 
 ```shell
@@ -41,7 +52,7 @@ GRAPH_CLIENT_SECRET=<client-secret>
 GRAPH_MAILBOX=<dmarc-mailbox@example.com>
 ```
 
-Minimum Azure Container Apps settings with a system-assigned managed identity:
+Minimum managed identity settings with a system-assigned managed identity:
 
 ```shell
 MAIL_SOURCE=graph
@@ -95,19 +106,19 @@ docker run --rm \
 
 Do not commit real `.env` files, tenant IDs, client IDs, client secrets, mailbox addresses, registry names, or resource names.
 
-## Azure Container Apps
+## Managed Identity Deployments
 
-In Azure, use a system-assigned or user-assigned managed identity.
+On Azure hosts that support managed identity, prefer a system-assigned or user-assigned managed identity for mailbox access.
+The deployment target may be Azure Container Apps, App Service, Container Instances, or another environment that exposes a managed identity token endpoint.
 
-Minimum Azure setup:
+Minimum setup:
 
-1. Create or choose an Azure Container Apps environment.
-2. Enable a system-assigned managed identity on the container app, or attach a user-assigned managed identity.
-3. Grant the managed identity Microsoft Graph application role `Mail.Read`.
-4. Configure Exchange Online mailbox scoping as described below.
-5. Set the minimum Graph mode environment variables on the container app.
+1. Enable a system-assigned managed identity on the workload, or attach a user-assigned managed identity.
+2. Grant the managed identity Microsoft Graph application role `Mail.Read`.
+3. Configure Exchange Online mailbox scoping as described below.
+4. Set the minimum Graph mode environment variables on the workload.
 
-Then run the container with managed identity auth:
+For system-assigned managed identity:
 
 ```shell
 MAIL_SOURCE=graph
@@ -116,11 +127,13 @@ GRAPH_MAILBOX=<dmarc-mailbox@example.com>
 HTTP_SERVER_PASSWORD=<webui-password>
 ```
 
-For a user-assigned managed identity, also set:
+For user-assigned managed identity, also set:
 
 ```shell
 GRAPH_CLIENT_ID=<managed-identity-client-id>
 ```
+
+Do not set `GRAPH_CLIENT_ID` for system-assigned managed identity. If it is set, Azure treats it as a request for a specific user-assigned identity.
 
 Example image build and push flow with Azure Container Registry:
 
@@ -139,8 +152,8 @@ az acr build \
   .
 ```
 
-Configure Azure Container Apps with environment variables and secrets using placeholder-specific values for your tenant.
-Use Azure Container Apps secrets for `HTTP_SERVER_PASSWORD` and any client secret used outside managed identity.
+Configure your container platform with environment variables and secrets using placeholder-specific values for your tenant.
+Use your platform's secret store for `HTTP_SERVER_PASSWORD` and any client secret used outside managed identity.
 
 One way to grant Microsoft Graph `Mail.Read` to a managed identity is with Microsoft Graph PowerShell:
 
@@ -169,9 +182,9 @@ The recommended Exchange Online approach is RBAC for Applications:
 Connect-ExchangeOnline
 
 New-ServicePrincipal `
-  -AppId <application-or-managed-identity-client-id> `
-  -ObjectId <enterprise-application-object-id> `
-  -DisplayName <application-display-name>
+  -AppId <mail-reader-application-or-managed-identity-client-id> `
+  -ObjectId <mail-reader-enterprise-application-or-service-principal-object-id> `
+  -DisplayName <mail-reader-display-name>
 
 New-ManagementScope `
   -Name <mailbox-scope-name> `
@@ -180,9 +193,15 @@ New-ManagementScope `
 New-ManagementRoleAssignment `
   -Name <role-assignment-name> `
   -Role "Application Mail.Read" `
-  -App <enterprise-application-object-id> `
+  -App <mail-reader-enterprise-application-or-service-principal-object-id> `
   -CustomResourceScope <mailbox-scope-name>
 ```
+
+Use the same mail reader identity throughout:
+
+- Client-secret app registration: `-AppId` is the app registration application/client ID, and `-ObjectId`/`-App` is its Enterprise Application object ID.
+- System-assigned managed identity: `-AppId` is the managed identity service principal app ID, and `-ObjectId`/`-App` is the managed identity principal/object ID.
+- User-assigned managed identity: `-AppId` is the managed identity client ID, and `-ObjectId`/`-App` is the managed identity principal/object ID.
 
 Validate the restriction by confirming the app can read `<dmarc-mailbox@example.com>` and cannot read another mailbox.
 Keep tenant-specific commands and identifiers in private deployment notes, not in this public repository.

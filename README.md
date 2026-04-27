@@ -141,10 +141,10 @@ It will then try to get the HTTP/HTTPS configuration from the ENV vars to build 
 If you have an exotic network setup this might fail and you need to override or disable the health check.
 Feel free to create an issue in this case!
 
-### Microsoft 365 / Entra ID / Exchange
+### Microsoft 365 / Entra ID / Exchange Online
 Microsoft 365 mailboxes can be read directly with Microsoft Graph by setting `MAIL_SOURCE=graph`.
-This mode is intended for headless containers and supports managed identity in Azure and
-client-secret credentials for local development.
+This mode is intended for headless containers and supports managed identity on Azure hosts and
+client-secret credentials for local development or non-Azure deployments.
 
 For least-privilege deployments, grant the application Microsoft Graph `Mail.Read` application
 permission and restrict mailbox access in Exchange Online to the single mailbox that receives
@@ -154,7 +154,8 @@ DMARC and SMTP TLS reports. You can find more information and public-safe exampl
 To protect the Web UI with Microsoft Entra ID sign-in instead of Basic Auth, see
 [the Web UI Entra authentication guide](ms-365/web-auth.md).
 
-The older DavMail IMAP proxy example remains available [here](ms-365/README.md).
+The older DavMail IMAP proxy approach is no longer recommended for new deployments, but its
+legacy example remains available from the [Microsoft 365 notes](ms-365/README.md).
 
 ## Build from Source
 1. Install Rust toolchain (see https://rustup.rs/)

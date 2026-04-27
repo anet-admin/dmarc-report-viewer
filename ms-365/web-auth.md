@@ -8,6 +8,9 @@ Use two identities:
 - Web UI app registration: delegated browser sign-in only, no mailbox permissions.
 - Mail reader identity: app-only Microsoft Graph `Mail.Read`, scoped in Exchange Online to the report mailbox.
 
+The `ENTRA_*` settings are only for browser sign-in to the Web UI.
+They are intentionally separate from the `GRAPH_*` settings used to read mailbox messages.
+
 ## Minimum Environment Variables
 
 These settings protect only the Web UI. They do not configure mailbox access.
@@ -24,7 +27,7 @@ ENTRA_SESSION_SECRET=<random-32-byte-secret>
 ENTRA_ALLOW_INSECURE_HTTP=true
 ```
 
-Azure Container Apps with HTTPS:
+Hosted deployment with HTTPS:
 
 ```shell
 WEB_AUTH_MODE=entra
@@ -44,13 +47,24 @@ ENTRA_REQUIRED_ROLES=Viewer
 When `WEB_AUTH_MODE` is not set, the app keeps the existing Basic Auth behavior.
 When `WEB_AUTH_MODE=entra`, `HTTP_SERVER_PASSWORD` is not required.
 
+### ID Reference
+
+- `ENTRA_TENANT_ID`: Microsoft Entra tenant/directory ID for Web UI sign-in.
+- `ENTRA_CLIENT_ID`: Application/client ID of the Web UI app registration.
+- `ENTRA_CLIENT_SECRET`: Client secret from the Web UI app registration.
+- `ENTRA_REDIRECT_URI`: Exact external callback URL registered on the Web UI app, ending in `/auth/callback`.
+- `ENTRA_SESSION_SECRET`: Random private value, at least 32 characters, used to sign Web UI session cookies.
+- `ENTRA_REQUIRED_ROLES`: Optional comma-separated app roles from the Web UI app registration.
+
+Do not use the Web UI app registration's `ENTRA_CLIENT_ID` as `GRAPH_CLIENT_ID` unless the same app is deliberately also the mail reader identity. The recommended setup keeps them separate.
+
 ## Minimum Entra Setup
 
 1. Create an app registration for the Web UI.
 2. Choose a single-tenant supported account type unless you explicitly need multi-tenant access.
 3. In `Authentication`, add a Web platform redirect URI:
    - `http://localhost:8080/auth/callback` for local development.
-   - `https://<app-hostname>/auth/callback` for Azure Container Apps.
+   - `https://<app-hostname>/auth/callback` for hosted deployments.
 4. In `Certificates & secrets`, create a client secret and store it outside source control.
 5. Record the tenant ID, application/client ID, and client secret for the environment variables.
 6. Do not add Microsoft Graph mailbox permissions to this Web UI app registration.
@@ -102,14 +116,14 @@ docker run --rm \
 Then open `http://localhost:8080/`.
 The app redirects unauthenticated users to Microsoft Entra ID.
 
-## Azure Container Apps Notes
+## Hosted Deployment Notes
 
-Configure the Web UI auth variables on the container app.
-Store `ENTRA_CLIENT_SECRET` and `ENTRA_SESSION_SECRET` as Azure Container Apps secrets.
+Configure the Web UI auth variables on the container platform.
+Store `ENTRA_CLIENT_SECRET` and `ENTRA_SESSION_SECRET` in the platform's secret store.
 
-If Azure Container Apps is behind a custom domain, the redirect URI in Entra and `ENTRA_REDIRECT_URI` must use that exact external HTTPS origin and `/auth/callback` path.
+If the app is behind a custom domain, reverse proxy, or platform hostname, the redirect URI in Entra and `ENTRA_REDIRECT_URI` must use that exact external HTTPS origin and `/auth/callback` path.
 
-Combined Azure Container Apps environment example with managed identity mailbox access:
+Combined hosted environment example with managed identity mailbox access:
 
 ```shell
 WEB_AUTH_MODE=entra
@@ -128,6 +142,8 @@ For a user-assigned managed identity used by the mail reader, also set:
 ```shell
 GRAPH_CLIENT_ID=<managed-identity-client-id>
 ```
+
+Do not set `GRAPH_CLIENT_ID` for a system-assigned managed identity.
 
 ## Security Notes
 
