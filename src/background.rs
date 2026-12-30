@@ -13,14 +13,14 @@ use chrono::Local;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, trace, warn};
 
 pub fn start_bg_task(
     config: Configuration,
-    state: Arc<Mutex<AppState>>,
+    state: Arc<RwLock<AppState>>,
     mut stop_signal: Receiver<()>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -52,18 +52,24 @@ pub fn start_bg_task(
             };
 
             // Check how many seconds we need to sleep
-            let mut duration = Duration::from_secs(config.imap_check_interval);
-            if let Some(schedule) = &config.imap_check_schedule {
+            let duration = if let Some(schedule) = &config.imap_check_schedule {
                 if let Some(next_update) = schedule.upcoming(Local).next() {
                     let delta = next_update - Local::now();
-                    duration = Duration::from_millis(delta.num_milliseconds().max(0) as u64)
+                    Duration::from_millis(delta.num_milliseconds().max(0) as u64)
                 } else {
-                    warn!("Unable to find next scheduled check, falling back to interval...")
+                    warn!("Unable to find next scheduled check, falling back to interval...");
+                    Duration::from_secs(config.imap_check_interval)
                 }
-            }
+            } else {
+                Duration::from_secs(config.imap_check_interval)
+            };
 
-            // Print next update time
+            // Calculate next update time
             let next = Local::now() + duration;
+            {
+                let mut guard = state.write().await;
+                guard.next_update = Some(next.timestamp().max(0) as u64);
+            }
             info!("Next update is planned for {next}");
 
             tokio::select! {
@@ -77,7 +83,7 @@ pub fn start_bg_task(
 /// Executes a background update and returns the IDs of all new mails
 async fn bg_update(
     config: &Configuration,
-    state: &Arc<Mutex<AppState>>,
+    state: &Arc<RwLock<AppState>>,
     start: &Instant,
 ) -> Result<Vec<String>> {
     let mut mails = BTreeMap::new();
@@ -179,10 +185,7 @@ async fn bg_update(
     for xml_file in xml_files.values() {
         match dmarc::Report::from_slice(&xml_file.data) {
             Ok(report) => {
-                let dupl_key = format!(
-                    "{}{}",
-                    report.report_metadata.org_name, report.report_metadata.report_id
-                );
+                let dupl_key = report.duplicate_key();
                 let rwi = DmarcReportWithMailId {
                     report,
                     mail_id: xml_file.mail_id.clone(),
@@ -191,9 +194,10 @@ async fn bg_update(
                 if !config.disable_duplicate_filter {
                     if let Some(found_hash) = dmarc_duplication_map.get(&dupl_key) {
                         trace!(
-                            "Found duplicated DMARC report with ID {} by organization {} in mail {}",
+                            "Found duplicated DMARC report with ID {} by organization {} for domain {} in mail {}",
                             rwi.report.report_metadata.report_id,
                             rwi.report.report_metadata.org_name,
+                            rwi.report.policy_published.domain,
                             xml_file.mail_id
                         );
                         if let Some(mail) = mails.get_mut(&xml_file.mail_id) {
@@ -240,7 +244,7 @@ async fn bg_update(
     for json_file in json_files.values() {
         match tls::Report::from_slice(&json_file.data) {
             Ok(report) => {
-                let dupl_key = format!("{}{}", report.organization_name, report.report_id);
+                let dupl_key = report.duplicate_key();
                 let rwi = TlsReportWithMailId {
                     report,
                     mail_id: json_file.mail_id.clone(),
@@ -293,7 +297,7 @@ async fn bg_update(
     if !parsing_errors.is_empty() {
         warn!(
             "Failed to parse {} XML or JSON file(s) as DMARC or SMTP TLS report(s)",
-            parsing_errors.len()
+            parsing_errors.values().map(Vec::len).sum::<usize>()
         );
     }
 
@@ -309,7 +313,7 @@ async fn bg_update(
         .as_secs();
 
     let new_mails = {
-        let mut locked_state = state.lock().await;
+        let mut locked_state = state.write().await;
 
         // Remember the IDs of all current mails from before the update
         let old_mails: HashSet<String> = locked_state.mails.keys().cloned().collect();
@@ -317,9 +321,7 @@ async fn bg_update(
         // Update state with new values
         locked_state.dmarc_reports = dmarc_reports;
         locked_state.tls_reports = tls_reports;
-        locked_state.last_update = timestamp;
-        locked_state.xml_files = xml_files.len();
-        locked_state.json_files = json_files.len();
+        locked_state.last_update = Some(timestamp);
         locked_state.parsing_errors = parsing_errors;
         locked_state.mails = mails;
         locked_state.last_update_duration = start.elapsed().as_secs_f64();

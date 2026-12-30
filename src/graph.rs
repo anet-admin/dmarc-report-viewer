@@ -16,6 +16,9 @@ const GRAPH_RESOURCE: &str = "https://graph.microsoft.com";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/.default";
 const GRAPH_BASE_URL: &str = "https://graph.microsoft.com/v1.0";
 
+/// Pages contain the metadata of up to 999 messages, each with any number of recipients
+const MAX_PAGE_SIZE: usize = 16 * 1024 * 1024;
+
 pub async fn get_mails(
     config: &Configuration,
     graph_folder: &str,
@@ -52,13 +55,13 @@ pub async fn get_mails(
                 &token,
                 mailbox,
                 graph_message_id,
-                config.max_mail_size as usize + 1,
+                config.max_mail_size + 1,
             )
             .await
             {
                 Ok(body) => body,
                 Err(err) if is_response_too_big(&err) => {
-                    mail.size = config.max_mail_size as usize + 1;
+                    mail.size = config.max_mail_size + 1;
                     mail.oversized = true;
                     warn!(
                         "Graph mail with UID {} exceeded the maximum mail body size and is oversized",
@@ -72,7 +75,7 @@ pub async fn get_mails(
             };
 
             mail.size = body.len();
-            mail.oversized = body.len() > config.max_mail_size as usize;
+            mail.oversized = body.len() > config.max_mail_size;
             if mail.oversized {
                 warn!(
                     "Graph mail with UID {} was bigger than expected and is oversized",
@@ -198,7 +201,7 @@ async fn list_messages(
     let mut graph_message_ids = HashMap::new();
 
     loop {
-        let response: GraphMessagesResponse = graph_request_json(token, &url, 1024 * 1024)
+        let response: GraphMessagesResponse = graph_request_json(token, &url, MAX_PAGE_SIZE)
             .await
             .context("Failed to request message page from Microsoft Graph")?;
         for message in response.value {
@@ -315,6 +318,7 @@ fn graph_message_to_mail(message: &GraphMessage, mailbox: &str, folder: &str) ->
         id,
         account: mailbox.to_string(),
         folder: folder.to_string(),
+        source_folder: folder.to_string(),
         body: None,
         uid,
         sender: message

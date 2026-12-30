@@ -152,7 +152,9 @@ async fn handle_callback(
     ensure!(pending.state == state, "Entra sign-in state mismatch");
 
     let token_response = exchange_code(config, &code, &pending.code_verifier).await?;
-    let claims = validate_id_token(config, &token_response.id_token, &pending.nonce).await?;
+    let tenant_id = required(config.entra_tenant_id.as_deref(), "ENTRA_TENANT_ID")?;
+    let jwks = get_jwks(tenant_id).await?;
+    let claims = validate_id_token(config, &token_response.id_token, &pending.nonce, &jwks)?;
     ensure_required_roles(config, claims.roles.as_deref())?;
 
     let session = AuthSession {
@@ -236,10 +238,11 @@ async fn exchange_code(
     serde_json::from_slice(&body).context("Failed to parse Entra token response")
 }
 
-async fn validate_id_token(
+fn validate_id_token(
     config: &Configuration,
     id_token: &str,
     expected_nonce: &str,
+    jwks: &Jwks,
 ) -> Result<IdTokenClaims> {
     let tenant_id = required(config.entra_tenant_id.as_deref(), "ENTRA_TENANT_ID")?;
     let client_id = required(config.entra_client_id.as_deref(), "ENTRA_CLIENT_ID")?;
@@ -253,7 +256,6 @@ async fn validate_id_token(
         "Entra ID token used an unexpected signing algorithm"
     );
     let kid = header.kid.context("Entra ID token is missing key ID")?;
-    let jwks = get_jwks(tenant_id).await?;
     let jwk = jwks
         .keys
         .iter()
@@ -334,8 +336,12 @@ fn verify_cookie<T: for<'de> Deserialize<'de>>(
     let (payload, signature) = cookie
         .split_once('.')
         .context("Signed cookie has invalid format")?;
-    let expected = sign(config, payload)?;
-    ensure!(signature == expected, "Signed cookie signature mismatch");
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature)
+        .context("Failed to decode cookie signature")?;
+    create_mac(config, payload)?
+        .verify_slice(&signature) // Constant time comparison
+        .context("Signed cookie signature mismatch")?;
     let data = URL_SAFE_NO_PAD
         .decode(payload)
         .context("Failed to decode signed cookie payload")?;
@@ -361,6 +367,11 @@ fn signed_cookie<T: Serialize>(
 }
 
 fn sign(config: &Configuration, payload: &str) -> Result<String> {
+    let mac = create_mac(config, payload)?;
+    Ok(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+}
+
+fn create_mac(config: &Configuration, payload: &str) -> Result<HmacSha256> {
     let secret = required(
         config.entra_session_secret.as_deref(),
         "ENTRA_SESSION_SECRET",
@@ -368,18 +379,19 @@ fn sign(config: &Configuration, payload: &str) -> Result<String> {
     let mut mac =
         HmacSha256::new_from_slice(secret.as_bytes()).context("Failed to create HMAC signer")?;
     mac.update(payload.as_bytes());
-    Ok(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+    Ok(mac)
 }
 
 fn get_cookie(headers: &header::HeaderMap, name: &str) -> Option<String> {
-    let cookies = headers.get(COOKIE)?.to_str().ok()?;
-    for part in cookies.split(';') {
-        let (cookie_name, value) = part.trim().split_once('=')?;
-        if cookie_name == name {
-            return Some(value.to_string());
-        }
-    }
-    None
+    // HTTP/2 clients are allowed to split cookies into multiple headers
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(cookie_name, _)| *cookie_name == name)
+        .map(|(_, value)| value.to_string())
 }
 
 fn cookie_header(name: &str, value: &str, max_age: i64, http_only: bool, secure: bool) -> String {
@@ -422,10 +434,20 @@ fn error_page(status: StatusCode, title: &str, err: &anyhow::Error) -> Response 
         Html(format!(
             "<!doctype html><html><head><title>{title}</title></head>\
              <body><h1>{title}</h1><p>{}</p><p><a href=\"/auth/login\">Try again</a></p></body></html>",
-            err
+            escape_html(&err.to_string())
         )),
     )
         .into_response()
+}
+
+/// Error details can contain values from the request and must never be interpreted as HTML
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn random_token() -> String {
@@ -447,8 +469,13 @@ fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str> {
         .with_context(|| format!("{name} is required"))
 }
 
+/// Only allows local paths to avoid open redirects.
+/// Browsers treat backslashes like slashes and ignore some control characters!
 fn sanitize_return_to(value: &str) -> String {
-    if value.starts_with('/') && !value.starts_with("//") {
+    if value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.contains(|c: char| c == '\\' || c.is_control())
+    {
         value.to_string()
     } else {
         String::from("/")
@@ -518,4 +545,105 @@ struct IdTokenClaims {
     name: Option<String>,
     preferred_username: Option<String>,
     roles: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn config() -> Configuration {
+        Configuration::try_parse_from([
+            "app",
+            "--entra-session-secret=0123456789abcdef0123456789abcdef",
+            "--entra-tenant-id=tenant",
+            "--entra-client-id=client",
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn return_to() {
+        assert_eq!(sanitize_return_to("/"), "/");
+        assert_eq!(sanitize_return_to("/mails?a=b"), "/mails?a=b");
+        assert_eq!(sanitize_return_to("https://evil.com"), "/");
+        assert_eq!(sanitize_return_to("//evil.com"), "/");
+        assert_eq!(sanitize_return_to("/\\evil.com"), "/");
+        assert_eq!(sanitize_return_to("/\t/evil.com"), "/");
+    }
+
+    #[test]
+    fn html_escaping() {
+        assert_eq!(
+            escape_html("<a href=\"x\">&'</a>"),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"
+        );
+    }
+
+    #[test]
+    fn cookie_lookup() {
+        let mut headers = header::HeaderMap::new();
+        assert_eq!(get_cookie(&headers, "b"), None);
+        headers.append(COOKIE, "invalid; a=1".parse().unwrap());
+        headers.append(COOKIE, "b=2; c=3=4".parse().unwrap());
+        assert_eq!(get_cookie(&headers, "a").as_deref(), Some("1"));
+        assert_eq!(get_cookie(&headers, "b").as_deref(), Some("2"));
+        assert_eq!(get_cookie(&headers, "c").as_deref(), Some("3=4"));
+        assert_eq!(get_cookie(&headers, "d"), None);
+    }
+
+    #[test]
+    fn signed_cookie_roundtrip() {
+        let config = config();
+        let cookie = signed_cookie(&config, "test", &"value", 60, true).unwrap();
+        let cookie = cookie.split(';').next().unwrap();
+
+        let mut headers = header::HeaderMap::new();
+        headers.insert(COOKIE, cookie.parse().unwrap());
+        let value: String = verify_cookie(&config, &headers, "test").unwrap();
+        assert_eq!(value, "value");
+
+        // Payload does not match the signature
+        let forged = cookie.replacen("test=", "test=A", 1);
+        headers.insert(COOKIE, forged.parse().unwrap());
+        assert!(verify_cookie::<String>(&config, &headers, "test").is_err());
+
+        // Missing signature
+        let unsigned = format!("{}.", cookie.split_once('.').unwrap().0);
+        headers.insert(COOKIE, unsigned.parse().unwrap());
+        assert!(verify_cookie::<String>(&config, &headers, "test").is_err());
+    }
+
+    #[test]
+    fn id_token() {
+        // Token was signed with a throwaway key and expires in the year 2100
+        let token = include_str!("../testdata/entra/id-token.jwt").trim();
+        let jwks = include_str!("../testdata/entra/jwks.json");
+        let jwks: Jwks = serde_json::from_str(jwks).unwrap();
+        let mut config = config();
+
+        let claims = validate_id_token(&config, token, "nonce", &jwks).unwrap();
+        assert_eq!(claims.sub, "user");
+
+        // Wrong nonce
+        assert!(validate_id_token(&config, token, "other", &jwks).is_err());
+
+        // Manipulated payload
+        let forged = token.replacen(".eyJ", ".eyK", 1);
+        assert!(validate_id_token(&config, &forged, "nonce", &jwks).is_err());
+
+        // Manipulated signature
+        let (content, signature) = token.rsplit_once('.').unwrap();
+        let forged = format!("{content}.AAAA{}", &signature[4..]);
+        assert!(validate_id_token(&config, &forged, "nonce", &jwks).is_err());
+
+        // Wrong tenant
+        config.entra_allowed_tenant_id = Some(String::from("other"));
+        assert!(validate_id_token(&config, token, "nonce", &jwks).is_err());
+
+        // Wrong audience
+        config.entra_allowed_tenant_id = None;
+        config.entra_client_id = Some(String::from("other"));
+        assert!(validate_id_token(&config, token, "nonce", &jwks).is_err());
+    }
 }

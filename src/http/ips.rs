@@ -1,3 +1,4 @@
+use crate::dns_client::DnsClient;
 use crate::geolocate::Location;
 use crate::state::AppState;
 use crate::whois::WhoIsIp;
@@ -9,15 +10,15 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use std::net::IpAddr;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 pub async fn dns_single_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Path(ip): Path<IpAddr>,
 ) -> impl IntoResponse {
     // First get DNS client from state and then send a new query...
     let dns_client = {
-        let locked = state.lock().await;
+        let locked = state.read().await;
         locked.dns_client.clone()
     };
     let result = dns_client.host_from_ip(ip).await;
@@ -47,22 +48,24 @@ pub async fn dns_single_handler(
 }
 
 pub async fn dns_batch_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Json(ips): Json<Vec<IpAddr>>,
 ) -> impl IntoResponse {
     // Check number of IPs
-    const MAX_IP_COUNT: usize = 100;
-    if ips.len() > MAX_IP_COUNT {
+    if ips.len() > DnsClient::MAX_PARALLEL_REQUESTS {
         return (
             StatusCode::BAD_REQUEST,
             [(header::CONTENT_TYPE, "text/plain")],
-            format!("Requests can only contain up to {MAX_IP_COUNT} IPs"),
+            format!(
+                "Requests can only contain up to {} IPs",
+                DnsClient::MAX_PARALLEL_REQUESTS
+            ),
         );
     }
 
     // Get DNS client from state
     let dns_client = {
-        let locked = state.lock().await;
+        let locked = state.read().await;
         locked.dns_client.clone()
     };
 
@@ -107,12 +110,12 @@ pub async fn dns_batch_handler(
 }
 
 pub async fn to_location_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Path(ip): Path<IpAddr>,
 ) -> impl IntoResponse {
     // Check cache
     let cached = {
-        let app = state.lock().await;
+        let app = state.read().await;
         app.ip_location_cache.get(&ip).cloned()
     };
 
@@ -131,7 +134,7 @@ pub async fn to_location_handler(
 
         // Cache any positive result
         if let Some(location) = result {
-            let mut app = state.lock().await;
+            let mut app = state.write().await;
             app.ip_location_cache.insert(ip, location.clone());
             Some(location)
         } else {

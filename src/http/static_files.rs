@@ -69,6 +69,21 @@ const STATIC_FILES: &[StaticFile] = &[
         data: include_bytes!("../../ui/components/app.js"),
     },
     StaticFile {
+        http_path: "/components/time-range.js",
+        file_path: "ui/components/time-range.js",
+        data: include_bytes!("../../ui/components/time-range.js"),
+    },
+    StaticFile {
+        http_path: "/components/ip.js",
+        file_path: "ui/components/ip.js",
+        data: include_bytes!("../../ui/components/ip.js"),
+    },
+    StaticFile {
+        http_path: "/components/dropdown-select.js",
+        file_path: "ui/components/dropdown-select.js",
+        data: include_bytes!("../../ui/components/dropdown-select.js"),
+    },
+    StaticFile {
         http_path: "/components/dashboard.js",
         file_path: "ui/components/dashboard.js",
         data: include_bytes!("../../ui/components/dashboard.js"),

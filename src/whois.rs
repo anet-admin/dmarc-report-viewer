@@ -3,13 +3,14 @@
 // Its a heavily modified and simplified version of an existing library.
 // See https://github.com/magiclen/whois-rust for the original code!
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use std::net::IpAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use tracing::debug;
 
 pub struct WhoIsIp {
     regex: Regex,
@@ -22,7 +23,7 @@ impl Default for WhoIsIp {
     fn default() -> Self {
         Self {
             server: Server::default(),
-            regex: Regex::new(r"(ReferralServer|Registrar Whois|Whois Server|WHOIS Server|Registrar WHOIS Server):[^\S\n]*(r?whois://)?(.*)").expect("Failed to cosntruct RegEx"),
+            regex: Regex::new(r"(ReferralServer|Registrar Whois|Whois Server|WHOIS Server|Registrar WHOIS Server):[^\S\n]*(r?whois://)?(.*)").expect("Failed to construct RegEx"),
             timeout: Duration::from_secs(10),
             max_follows: 3,
         }
@@ -52,14 +53,15 @@ impl WhoIsIp {
             .await
             .context("Flushing query timed out")?
             .context("Failed to flush query")?;
-        let mut result = String::new();
-        timeout(self.timeout, client.read_to_string(&mut result))
+        let mut result = Vec::new();
+        timeout(self.timeout, client.read_to_end(&mut result))
             .await
             .context("Reading response timed out")?
             .context("Failed to read response")?;
         Ok(AddrTextPair {
             server_addr,
-            text: result,
+            // Some servers do not use UTF-8 for their responses
+            text: String::from_utf8_lossy(&result).into_owned(),
         })
     }
 
@@ -77,16 +79,22 @@ impl WhoIsIp {
             if let Some(captures) = self.regex.captures(&result.text)
                 && let Some(addr) = captures.get(3)
             {
-                let addr = addr.as_str();
+                let addr = addr.as_str().trim();
                 if addr.ne(&result.server_addr) {
-                    let server =
-                        Server::from_str(addr).context("Failed to parse server address")?;
-                    result = self
-                        .lookup_once(ip, &server)
-                        .await
-                        .context("Secondary whois query failed")?;
-                    follow -= 1;
-                    continue;
+                    let referral = async {
+                        let server =
+                            Server::from_str(addr).context("Failed to parse server address")?;
+                        self.lookup_once(ip, &server).await
+                    };
+                    match referral.await {
+                        Ok(referred) => {
+                            result = referred;
+                            follow -= 1;
+                            continue;
+                        }
+                        // Keep the result we already have if the referral does not work
+                        Err(err) => debug!("Failed to follow whois referral to {addr}: {err:#}"),
+                    }
                 }
             }
             break;
@@ -132,6 +140,10 @@ impl Server {
         } else if parts.len() >= 2 {
             let host = parts[0].to_string();
             let port: u16 = parts[1].parse().context("Failed to parse port")?;
+            ensure!(
+                port == 43,
+                "Non default whois port {port} for server host {host} is not allowed"
+            );
             Ok(Server { host, query, port })
         } else {
             bail!("Cannot parse address, expected host[:port]")

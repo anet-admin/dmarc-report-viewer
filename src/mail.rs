@@ -13,6 +13,10 @@ pub struct Mail {
     pub account: String,
     /// IMAP Folder of that contained this mail
     pub folder: String,
+    /// Configured folder that was scanned to find this mail.
+    /// Differs from the folder for mails that were found in one of its sub-folders.
+    #[serde(skip)]
+    pub source_folder: String,
     /// UID of the mail provided by the IMAP server
     pub uid: u32,
     /// Size of the mail in bytes
@@ -49,29 +53,28 @@ pub struct Mail {
 }
 
 /// Decoding of Q-encoded data as described in RFC2047
-fn q_decode(mut data: &str) -> Result<Vec<u8>> {
-    let mut result = Vec::new();
-    while !data.is_empty() {
-        if data.starts_with('_') {
+fn q_decode(data: &str) -> Result<Vec<u8>> {
+    // Work with bytes, since the data might contain (invalid) multi-byte characters!
+    let mut data = data.as_bytes();
+    let mut result = Vec::with_capacity(data.len());
+    while let Some((&first, rest)) = data.split_first() {
+        data = rest;
+        match first {
             // This is always ASCII space (0x20)
-            result.push(0x20);
-            data = &data[1..];
-        } else if data.starts_with('=') {
+            b'_' => result.push(0x20),
             // This is followed by two hex digits encoding a byte
-            if data.len() >= 3 {
-                let hex = &data[1..3];
+            b'=' => {
+                let (hex, rest) = data
+                    .split_at_checked(2)
+                    .context("The equal character must be followed by two hex characters")?;
+                let hex = str::from_utf8(hex).context("Expected hex string but found non-ASCII")?;
                 let value = u8::from_str_radix(hex, 16)
                     .context("Expected valid hex string but found something else")?;
                 result.push(value);
-                data = &data[3..];
-            } else {
-                bail!("The equal character must be followed by two hex characters");
+                data = rest;
             }
-        } else {
             // Keep everything else as is...
-            let byte = &data.as_bytes()[0..1];
-            result.extend_from_slice(byte);
-            data = &data[1..];
+            _ => result.push(first),
         }
     }
     Ok(result)
@@ -123,9 +126,12 @@ mod tests {
 
     #[test]
     fn q_decode_test() {
+        // Cases without encoding
         assert_eq!(q_decode("").unwrap(), Vec::<u8>::new());
         assert_eq!(q_decode("abc").unwrap(), vec![b'a', b'b', b'c']);
         assert_eq!(q_decode("_").unwrap(), vec![0x20]);
+
+        // Valid decoding tests
         assert_eq!(
             q_decode("=00=ff=AA_abc").unwrap(),
             vec![0x00, 0xff, 0xaa, 0x20, b'a', b'b', b'c']
@@ -134,6 +140,13 @@ mod tests {
             q_decode("Best=C3=A4tigen").unwrap(),
             vec![66, 101, 115, 116, 195, 164, 116, 105, 103, 101, 110]
         );
+
+        // Must not panic for unencoded multi-byte characters
+        assert_eq!(q_decode("ä").unwrap(), "ä".as_bytes());
+        assert!(q_decode("=aä").is_err());
+        assert!(q_decode("=ä").is_err());
+        assert!(q_decode("=a").is_err());
+        assert!(q_decode("=a€").is_err());
     }
 
     #[test]
@@ -158,6 +171,9 @@ mod tests {
 
         // Ignores invalid words that cannot be decoded
         assert_eq!(decode_subject("=?foo?z?a?="), "=?foo?z?a?=");
+
+        // Can handle unencoded multi-byte characters inside of words
+        assert_eq!(decode_subject("=?utf-8?q?ä?="), "ä");
 
         // Can decode words in the middle
         assert_eq!(decode_subject(" =?UTF-8?b?YWJj?= "), " abc ");

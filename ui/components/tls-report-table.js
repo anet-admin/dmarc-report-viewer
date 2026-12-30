@@ -7,6 +7,7 @@ export class TlsReportTable extends LitElement {
 
     static properties = {
         reports: { type: Array },
+        filterCallback: { attribute: false },
     };
 
     constructor() {
@@ -38,13 +39,19 @@ export class TlsReportTable extends LitElement {
         return join(badges, html` `);
     }
 
+    renderFilterLink(filter, value) {
+        const href = `#/tls-reports?${filter}=${encodeURIComponent(value)}`;
+        return html`<a href="${href}" @click="${this.filterCallback ? (e) => {
+            e.preventDefault();
+            this.filterCallback(filter, value);
+        } : undefined}">${value}</a>`;
+    }
+
     renderDomains(domains) {
         if (domains.length === 0) {
             return html`<span class="faded">No domains</span>`;
         }
-        const links = domains.map(
-            d => html`<a href="#/tls-reports?domain=${encodeURIComponent(d)}">${d}</a>`
-        );
+        const links = domains.map(domain => this.renderFilterLink("domain", domain));
         return join(links, html`, `);
     }
 
@@ -55,18 +62,20 @@ export class TlsReportTable extends LitElement {
                     <th class="help" title="Report ID, might be incomplete! Check details for full report ID.">ID</th>
                     <th class="xs-hidden">Organization</th>
                     <th class="sm-hidden">Domains</th>
-                    <th class="help" title="Reports with MTA-STS or TLSA problems are highlighted in red">Problems</th>
-                    <th class="sm-hidden">Policies</th>
+                    <th>Problems</th>
+                    <th class="lg-hidden help" title="Number of policies in the report">Policies</th>
+                    <th class="lg-hidden help" title="Sum of all failure counts for all policies in the report">Failures</th>
                     <th class="md-hidden">Begin</th>
                     <th class="md-hidden">End</th>
                 </tr>
                 ${this.reports.length !== 0 ? this.reports.map((report) =>
                     html`<tr>
                             <td><a href="#/tls-reports/${report.hash}" title="${report.id}">${this.prepareId(report.id)}</a></td>
-                            <td class="xs-hidden"><a href="#/tls-reports?org=${encodeURIComponent(report.org)}">${report.org}</a></td>
+                            <td class="xs-hidden">${this.renderFilterLink("org", report.org)}</td>
                             <td class="sm-hidden">${this.renderDomains(report.domains)}</td>
                             <td>${this.renderProblemBadges(report.flagged_sts, report.flagged_tlsa)}</td>
-                            <td class="sm-hidden">${report.records}</td>
+                            <td class="lg-hidden">${report.records}</td>
+                            <td class="lg-hidden">${report.failures === 0 ? html`<span class="faded">${report.failures}</span>` : report.failures}</td>
                             <td class="md-hidden">${new Date(report.date_begin).toLocaleString()}</td>
                             <td class="md-hidden">${new Date(report.date_end).toLocaleString()}</td>
                         </tr>`

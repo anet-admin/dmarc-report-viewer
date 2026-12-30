@@ -1,5 +1,6 @@
 import { LitElement, html, css } from "lit";
 import { globalStyle } from "../style.js";
+import { clearHashQuery, hasFilters, openCustomTimeDialog, setHashQueryParams, timeFilterTooltip } from "../utils.js";
 
 export class Dashboard extends LitElement {
     static styles = [globalStyle, css`
@@ -22,7 +23,7 @@ export class Dashboard extends LitElement {
         }
 
         .stats {
-            margin-bottom: 10px;
+            margin-bottom: 20px;
         }
 
         .stats span {
@@ -49,11 +50,10 @@ export class Dashboard extends LitElement {
 
         this.params = {};
         this.mails = 0;
-        this.xmlFiles = 0;
-        this.jsonFiles = 0;
         this.dmarcReports = 0;
         this.tlsReports = 0;
-        this.lastUpdate = 0;
+        this.lastUpdate = null;
+        this.nextUpdate = null;
         this.dmarcDomains = [];
         this.tlsDomains = [];
         this.filterDomains = [];
@@ -77,38 +77,6 @@ export class Dashboard extends LitElement {
     updated(changedProperties) {
         if (changedProperties.has("params")) {
             this.updateCharts();
-        }
-    }
-
-    onTimeSpanChange(event) {
-        const value = event.target.value;
-        if (value && value !== "0") {
-            this.params.ts = value;
-        } else {
-            delete this.params.ts;
-        }
-        this.updateByParams();
-    }
-
-    onDomainChange(event) {
-        const value = event.target.value;
-        if (value && value !== "all") {
-            this.params.domain = value;
-        } else {
-            delete this.params.domain;
-        }
-        this.updateByParams();
-    }
-
-    updateByParams() {
-        let params = Object.
-            keys(this.params).
-            map(k => k + "=" + this.params[k]).
-            join("&");
-        if (params.length > 0) {
-            document.location.href = "#/dashboard?" + params;
-        } else {
-            document.location.href = "#/dashboard";
         }
     }
 
@@ -139,8 +107,14 @@ export class Dashboard extends LitElement {
 
     async updateCharts() {
         const queryParams = [];
-        if (this.params.ts && this.params.ts !== "0") {
-            queryParams.push("time_span=" + this.params.ts);
+        if (this.params.days) {
+            const after = Math.floor(Date.now() / 1000) - Number(this.params.days) * 24 * 60 * 60;
+            queryParams.push("after=" + after);
+        } else if (this.params.after) {
+            queryParams.push("after=" + this.params.after);
+        }
+        if (this.params.before) {
+            queryParams.push("before=" + this.params.before);
         }
         if (this.params.domain && this.params.domain !== "all") {
             queryParams.push("domain=" + this.params.domain);
@@ -185,11 +159,10 @@ export class Dashboard extends LitElement {
         };
 
         this.mails = summary.mails;
-        this.xmlFiles = summary.dmarc.files;
-        this.jsonFiles = summary.tls.files;
         this.dmarcReports = summary.dmarc.reports;
         this.tlsReports = summary.tls.reports;
         this.lastUpdate = summary.last_update;
+        this.nextUpdate = summary.next_update;
         this.classesToHide = [];
 
         // Group orgs and domains with very small percentages as "Other"
@@ -273,12 +246,10 @@ export class Dashboard extends LitElement {
     sortedMap(map) {
         const keys = Object.keys(map);
         keys.sort((a, b) => {
-            if (map[a] < map[b])
-                return 1;
-            if (map[a] > map[b])
-                return -1;
+            if (map[a] !== map[b])
+                return map[b] - map[a];
             else
-                return b;
+                return a.localeCompare(b);
         });
         const newMap = {};
         keys.forEach(k => newMap[k] = map[k]);
@@ -333,7 +304,7 @@ export class Dashboard extends LitElement {
             },
             options: {
                 onClick: function (event, element) {
-                    if (onLabelClick) {
+                    if (onLabelClick && element.length > 0) {
                         const label = labels[element[0].index];
                         onLabelClick(label);
                     }
@@ -361,39 +332,38 @@ export class Dashboard extends LitElement {
                 <span>DMARC Reports: <b>${this.dmarcReports}</b></span>
                 <span>SMTP TLS Reports: <b>${this.tlsReports}</b></span>
                 <span>Mails: <b>${this.mails}</b></span>
-                <span>XML Files: <b>${this.xmlFiles}</b></span>
-                <span>JSON Files: <b>${this.jsonFiles}</b></span>
-                <span>Last Update: <b>${new Date(this.lastUpdate * 1000).toLocaleString()}</b></span>
+                <span>Last Update: <b>${this.lastUpdate ? new Date(this.lastUpdate * 1000).toLocaleString() : "n/a"}</b></span>
+                <span>Next Update: <b>${this.nextUpdate ? new Date(this.nextUpdate * 1000).toLocaleString() : "n/a"}</b></span>
             </div>
 
-            <div class="module stats">
-                <span>
-                    Time Span for Summary Charts:
-                    <select @change="${this.onTimeSpanChange}">
-                        <option value="0">Everything</option>
-                        <option ?selected=${this.params.ts === "72"} value="72">Last Three Days</option>
-                        <option ?selected=${this.params.ts === "168"} value="168">Last Week</option>
-                        <option ?selected=${this.params.ts === "744"} value="744">Last Month</option>
-                        <option ?selected=${this.params.ts === "4464"} value="4464">Last Six Months</option>
-                        <option ?selected=${this.params.ts === "8760"} value="8760">Last Year</option>
-                    </select>
-                </span>
-
-                <span>
-                    Domain:
-                    <select @change="${this.onDomainChange}">
-                        <option value="all">All</option>
-                        ${this.filterDomains.map((domain) =>
-            html`<option
-                                ?selected=${this.params.domain === encodeURIComponent(domain)}
-                                value="${encodeURIComponent(domain)}">${domain}</option>`
-        )}
-                    </select>
-                </span>
+            <h2>Summary Charts</h2>
+            <div class="mb">
+                Filters:
+                <drv-dropdown-select class="ml" title="Domain"
+                    .items="${[
+                        { value: "", displayName: "All", selected: !this.params.domain },
+                        ...this.filterDomains.map(domain => ({
+                            value: domain,
+                            displayName: domain,
+                            selected: this.params.domain === domain,
+                        })),
+                    ]}"
+                    .onChange="${(value) => setHashQueryParams("#/dashboard", "domain", value)}"></drv-dropdown-select>
+                <drv-dropdown-select title="Time" .tooltip="${timeFilterTooltip(this.params.after, this.params.before)}"
+                    .items="${[
+                        { value: "", displayName: "All", selected: ![3, 7, 30, 180, 365].includes(Number(this.params.days)) && !(this.params.before || this.params.after) },
+                        { value: "3", displayName: "Last 3 days", selected: this.params.days === "3" },
+                        { value: "7", displayName: "Last week", selected: this.params.days === "7" },
+                        { value: "30", displayName: "Last month", selected: this.params.days === "30" },
+                        { value: "180", displayName: "Last 6 months", selected: this.params.days === "180" },
+                        { value: "365", displayName: "Last year", selected: this.params.days === "365" },
+                        { value: "custom", displayName: "Custom...", selected: Boolean(this.params.before || this.params.after) },
+                    ]}"
+                    .onChange="${(value) => value === "custom" ? openCustomTimeDialog(this.params.before, this.params.after, "#/dashboard") : setHashQueryParams("#/dashboard", "days", value)}"></drv-dropdown-select>
+                <button class="button" ?disabled="${!hasFilters()}" @click="${clearHashQuery}">Clear</button>
             </div>
 
-            <h2 class="dmarc_charts">DMARC Summary</h2>
-            <div class="grid dmarc_charts">
+            <div class="grid dmarc_charts mb">
                 <div class="module dmarc_orgs">
                     <h3>DMARC Organizations</h3>
                     <canvas class="dmarc_orgs_chart"></canvas>
@@ -425,7 +395,6 @@ export class Dashboard extends LitElement {
                 </div>
             </div>
 
-            <h2 class="tls_charts">SMTP TLS Report Summary</h2>
             <div class="grid tls_charts">
                 <div class="module tls_orgs">
                     <h3>TLS Organizations</h3>

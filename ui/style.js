@@ -1,6 +1,16 @@
 import { css } from "lit";
 
 export const globalStyle = css`
+    dialog {
+        border: none;
+        border-radius: 5px;
+        padding: 40px;
+    }
+
+    dialog::backdrop {
+        background: rgb(0 0 0 / 70%);
+    }
+
     a {
         color: rgb(0, 123, 255);
         text-decoration: none;
@@ -108,6 +118,12 @@ export const globalStyle = css`
         background-color: rgb(90, 98, 104);
     }
 
+    .button:disabled,
+    .button:disabled:hover {
+        cursor: not-allowed;
+        background-color: #adb5bd;
+    }
+
     .button.sm {
         padding: 1px;
         padding-left: 4px;
@@ -117,6 +133,10 @@ export const globalStyle = css`
 
     .ml {
         margin-left: 10px;
+    }
+
+    .mb {
+        margin-bottom: 10px;
     }
 
     .sourceip .name {
@@ -148,6 +168,12 @@ export const globalStyle = css`
     @media only screen and (max-width: 600px) {
         .xs-hidden {
             display: none;
+        }
+    }
+
+    @media print {
+        .print-hide {
+            display:none;
         }
     }
 `;

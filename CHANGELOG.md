@@ -2,6 +2,88 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+* Merged upstream version 2.7.3.
+* Fixed crash of the background update task caused by mails with unencoded multi-byte characters in Q-encoded subjects.
+  A single mail was able to stop all further updates until the next restart of the application.
+* Fixed that reports in sub-folders of dedicated DMARC and SMTP TLS folders were ignored when using `IMAP_FOLDER_DEPTH`.
+* Fixed missing HTML escaping of error details on the Entra sign-in error page (reflected XSS).
+  The `/auth/*` routes are now also only available when the Entra authentication mode is active.
+* Fixed open redirect in Entra sign-in using backslashes or control characters in the return path.
+* Fixed Entra session lookup for requests with multiple or malformed cookies.
+* Fixed that basic authentication could no longer be disabled with an empty password.
+* Fixed that dedicated Microsoft Graph folders for DMARC and SMTP TLS were not limited to the expected report type.
+* Fixed errors when listing Microsoft Graph folders with a lot of mails or recipients.
+* Added timeouts for outgoing HTTP requests, unresponsive servers were able to block updates forever.
+* Added limit for the unpacked size of all files in a mail (four times the maximum uncompressed file size).
+* Fixed DNS lookups for IPs with multiple host names or CNAME records.
+* Fixed whois lookups for responses that are not UTF-8 encoded or contain unreachable referral servers.
+* Fixed location lookup for private IPs, which now reports a missing location.
+* Fixed SMTP TLS summary to ignore policies for other domains when filtering by domain.
+* Fixed escaping of domain names in metrics.
+* Fixed DMARC report details not showing the type of policy override reasons and results like `none` or `neutral`.
+* Fixed mixed up mail sources in the UI when changing the filter during DNS lookups.
+* Switched ID token validation to `aws-lc-rs`, which is already used for TLS, and removed the `rsa` crate (RUSTSEC-2023-0071).
+
+## [2.7.3] - 2026-12-22
+* Fixed duplication detection of DMARC reports (see issue #108).
+* Added `time_span` query parameter for summary endpoint again (see issue #105).
+* Renamed "Issues" filter in Mail Sources to "Problems" for better UX consistency.
+* Updated Cargo dependencies.
+
+## [2.7.2] - 2026-11-16
+* Fix: Do not flag SPF `None` and `Neutral` results as problematic in mail sources (see issue #102).
+
+## [2.7.1] - 2026-11-15
+* Fix: Do not flag SPF `None` and `Neutral` results as problematic in DMARC reports (see issue #102).
+* Updated Cargo dependencies.
+
+## [2.7.0] - 2026-10-31
+* Security: Limit maximum number of parallel DNS requests triggered by Web UI.
+* Security: Check peer address for DNS responses.
+* Fix: Added logging of missing DNS configuration values.
+* Fix: Count on mail sources page now shows the number of instances the IP was reported.
+* Fix: 500 Internal server error for some IP info requests is now gone.
+* Change: Removed IP details from DMARC and SMTP TLS report details and replaced with new IP dialog.
+* Feature: Greatly improved filtering options for summary charts, mails, DMARC and SMTP TLS reports.
+* Feature: Allow custom time span filtering for summary charts, mails, DMARC and SMTP TLS reports (see issues #82 and #32).
+* Feature: App uses now RwLocks instead of Mutex for app state and DNS cache to allow more parallel read operations.
+* Feature: Show failure count sum in SMTP TLS report list.
+* Feature: Show record count sum in DMARC report list.
+* Feature: Added JSON bulk export of filtered DMARC and SMPT TLS reports (see issue #92).
+* Feature: Added new IP dialog with all available information about an IP.
+  It also allows to open filtered lists of all DMARC or SMTP TLS reports for that IP (see issues #81 and #56).
+* Updated Cargo dependencies.
+
+## [2.6.2] - 2026-10-21
+* Fix: Recognize more types of zipped XML attachments with DMARC reports (see issue #101).
+* Updated Cargo dependencies.
+
+## [2.6.1] - 2026-10-18
+* Fix: Flag DKIM auth only when no signature passes (fix for issue #85 by @FrauJulian).
+* Removed XML and JSON count from dashboard and added next update time.
+* Updated Cargo dependencies.
+
+## [2.6.0] - 2026-07-08
+* Security: Limit maximum uncompressed file size to prevent unbounded memory use (remote DoS).
+* Security: Hardened basic auth username and password checks against timing attacks.
+* Security: Restrict Whois referral following to avoid non-default Whois ports to limit SSRF.
+* Security: Fixed panic in decoding code for mail subjects (remote DoS).
+* Fix: Made duplicate check for reports more robust (was more a theoretical issue).
+* Fix: Prevent possible subtraction underflow in uptime calculations.
+* Feature: Added printing and saving as PDF button to reports UI.
+* Feature: Support of optional IMAP sub-folders with configurable depth (see issue #84).
+* Feature: Extend DNS client to be able to deal with compressed pointers in responses.
+* Updated Cargo dependencies
+
+## [2.5.2] - 2026-07-04
+* Fixed printing and PDF generation for reports (see also issue #89).
+* Updated Cargo dependencies
+
+## [2.5.1] - 2026-05-01
+* Updated Cargo dependencies, including security fixes for GHSA-82j2-j2ch-gfr8, GHSA-cq8v-f236-94qc, GHSA-xgp8-3hg3-c2mh and GHSA-965h-392x-2mh5.
+
+
 ## [2.5.0] - 2026-04-01
 * Added metrics for SMTP TLS and DMARC reports labeled by domain (see issue #60).
 * Removed no longer needed override for `imap-proto` crate.

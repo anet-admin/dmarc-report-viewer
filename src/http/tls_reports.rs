@@ -12,10 +12,11 @@ use chrono::DateTime;
 use chrono::Utc;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 #[derive(Serialize)]
 struct ReportHeader {
@@ -26,6 +27,7 @@ struct ReportHeader {
     date_begin: DateTime<Utc>,
     date_end: DateTime<Utc>,
     records: usize,
+    failures: usize,
     flagged_sts: bool,
     flagged_tlsa: bool,
     flagged: bool,
@@ -51,6 +53,11 @@ impl ReportHeader {
             date_begin: report.date_range.start_datetime,
             date_end: report.date_range.end_datetime,
             records: report.policies.len(),
+            failures: report
+                .policies
+                .iter()
+                .map(|p| p.summary.total_failure_session_count)
+                .sum(),
             flagged: flagged_sts || flagged_tlsa,
             flagged_sts,
             flagged_tlsa,
@@ -76,13 +83,27 @@ impl ReportHeader {
 
 #[derive(Deserialize)]
 pub struct ReportFilters {
+    /// Mail ID containing the report.
     id: Option<String>,
+    /// Whether the report contains STS or TLSA issues.
     flagged: Option<bool>,
+    /// Whether the report contains STS issues.
     flagged_sts: Option<bool>,
+    /// Whether the report contains TLSA issues.
     flagged_tlsa: Option<bool>,
+    /// Exact policy domain to filter reports by.
     domain: Option<String>,
+    /// Organization name reported by the sender.
     org: Option<String>,
+    /// Sending MTA IP address to find in failure details.
+    /// Invalid IPs are ignored and will not filter anything.
     ip: Option<String>,
+    /// Unix timestamp in seconds.
+    /// If set, reports ending before this are excluded.
+    after: Option<i64>,
+    /// Unix timestamp in seconds.
+    /// If set, reports beginning after this are excluded.
+    before: Option<i64>,
 }
 
 impl ReportFilters {
@@ -105,8 +126,18 @@ impl ReportFilters {
     }
 }
 
+#[derive(Serialize)]
+struct ReportListResponse {
+    /// Requested filtered reports
+    reports: Vec<ReportHeader>,
+    /// Domains from all reports (unfiltered)
+    domains: Vec<String>,
+    /// Orgs from all reports (unfiltered)
+    orgs: Vec<String>,
+}
+
 pub async fn list_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     mut filters: Query<ReportFilters>,
 ) -> impl IntoResponse {
     // Remove URL encoding from strings in filters
@@ -115,14 +146,48 @@ pub async fn list_handler(
     // Parse IP once to speed up filters
     let ip_filter = filters.ip.as_deref().and_then(|s| IpAddr::from_str(s).ok());
 
+    let state = state.read().await;
+    let domains = state
+        .tls_reports
+        .values()
+        .flat_map(|rwi| {
+            rwi.report
+                .policies
+                .iter()
+                .map(|policy| policy.policy.policy_domain.as_str())
+        })
+        .collect::<HashSet<&str>>()
+        .into_iter()
+        .map(|d| d.to_string())
+        .collect();
+    let orgs = state
+        .tls_reports
+        .values()
+        .map(|rwi| rwi.report.organization_name.as_str())
+        .collect::<HashSet<&str>>()
+        .into_iter()
+        .map(|o| o.to_string())
+        .collect();
     let reports: Vec<ReportHeader> = state
-        .lock()
-        .await
         .tls_reports
         .iter()
         .filter(|(_, rwi)| {
             if let Some(id) = &filters.id {
                 rwi.mail_id == *id
+            } else {
+                true
+            }
+        })
+        .filter(|(_, rwi)| {
+            if let Some(after) = filters.after {
+                rwi.report.date_range.end_datetime.timestamp() >= after
+            } else {
+                true
+            }
+        })
+        .filter(|(_, rwi)| {
+            if let Some(before) = filters.before {
+                rwi.report.date_range.start_datetime.timestamp() <= before
             } else {
                 true
             }
@@ -180,14 +245,20 @@ pub async fn list_handler(
             }
         })
         .collect();
-    Json(reports)
+    drop(state);
+
+    Json(ReportListResponse {
+        reports,
+        domains,
+        orgs,
+    })
 }
 
 pub async fn single_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let lock = state.lock().await;
+    let lock = state.read().await;
     if let Some(rwi) = lock.tls_reports.get(&id) {
         let report_json = serde_json::to_string(rwi).expect("Failed to serialize JSON");
         (
@@ -205,10 +276,10 @@ pub async fn single_handler(
 }
 
 pub async fn json_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let lock = state.lock().await;
+    let lock = state.read().await;
     if let Some(rwi) = lock.tls_reports.get(&id) {
         let report_json = serde_json::to_string(&rwi.report).expect("Failed to serialize JSON");
         (

@@ -8,6 +8,7 @@ mod summary;
 mod tls_reports;
 
 use crate::config::{Configuration, WebAuthMode};
+use crate::hasher::create_hash;
 use crate::state::AppState;
 use crate::web_auth;
 use anyhow::{Context, Result};
@@ -29,11 +30,12 @@ use rustls_acme::caches::DirCache;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use tokio::signal;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
-pub async fn run_http_server(config: &Configuration, state: Arc<Mutex<AppState>>) -> Result<()> {
+pub async fn run_http_server(config: &Configuration, state: Arc<RwLock<AppState>>) -> Result<()> {
     if config.web_auth_mode == WebAuthMode::Basic
         && config
             .http_server_password
@@ -70,16 +72,18 @@ pub async fn run_http_server(config: &Configuration, state: Arc<Mutex<AppState>>
             config.clone(),
             basic_auth_middleware,
         )),
-        WebAuthMode::Entra => protected_routes.route_layer(middleware::from_fn_with_state(
-            config.clone(),
-            web_auth::entra_auth_middleware,
-        )),
+        WebAuthMode::Entra => protected_routes
+            .route_layer(middleware::from_fn_with_state(
+                config.clone(),
+                web_auth::entra_auth_middleware,
+            ))
+            // After auth middleware because the sign-in itself needs to be unprotected!
+            .route("/auth/login", get(web_auth::login))
+            .route("/auth/callback", get(web_auth::callback))
+            .route("/auth/logout", get(web_auth::logout)),
     };
 
     let make_service = protected_routes
-        .route("/auth/login", get(web_auth::login))
-        .route("/auth/callback", get(web_auth::callback))
-        .route("/auth/logout", get(web_auth::logout))
         .route("/health", get(health)) // After auth middleware so its unprotected!
         .layer(Extension(config.clone()))
         .with_state(state.clone())
@@ -246,7 +250,17 @@ async fn basic_auth_middleware(
     let Some((user, password)) = string.split_once(':') else {
         return bad_request;
     };
-    if user == config.http_server_user && password == http_server_password {
+
+    // Convert user and password values to equal length hash before comparison
+    let expected = create_hash(&[
+        config.http_server_user.as_bytes(),
+        b":",
+        http_server_password.as_bytes(),
+    ]);
+    let actual = create_hash(&[user.as_bytes(), b":", password.as_bytes()]);
+
+    // Use constant time comparison of the expected and actual value to avoid timing attacks
+    if expected.as_bytes().ct_eq(actual.as_bytes()).unwrap_u8() == 1 {
         next.run(request).await
     } else {
         unauthorized

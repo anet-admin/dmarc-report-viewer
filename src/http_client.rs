@@ -7,13 +7,20 @@ use hyper::{HeaderMap, Method, Request, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
+use tokio_rustls::rustls::crypto::aws_lc_rs::default_provider;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_util::either::Either;
 use tracing::error;
+
+/// Maximum time to wait for the connection, the response headers and each piece of the body.
+/// Without this limit an unresponsive server would block the caller forever!
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn http_request(
     method: Method,
@@ -55,9 +62,13 @@ pub async fn http_request_with_max_response_size(
     };
 
     // Open a TCP or TLS connection to the remote host
-    let stream = create_stream(&host, port, *scheme == Scheme::HTTPS)
-        .await
-        .context("Failed to create stream")?;
+    let stream = timeout(
+        TIMEOUT,
+        create_stream(&host, port, *scheme == Scheme::HTTPS),
+    )
+    .await
+    .context("Timeout while connecting")?
+    .context("Failed to create stream")?;
 
     // Create the Hyper client
     let io = TokioIo::new(stream);
@@ -72,9 +83,11 @@ pub async fn http_request_with_max_response_size(
         }
     });
 
-    // Create HTTP request builder
+    // Create HTTP request builder.
+    // The full URI is only allowed for requests to proxies, servers expect path and query!
+    let path = uri.path_and_query().map_or("/", |path| path.as_str());
     let mut req_builder = Request::builder()
-        .uri(uri)
+        .uri(path)
         .method(method)
         .header(hyper::header::HOST, host_header);
 
@@ -90,9 +103,9 @@ pub async fn http_request_with_max_response_size(
     let req = req_builder
         .body(body)
         .context("Failed to create HTTP request")?;
-    let mut res = sender
-        .send_request(req)
+    let mut res = timeout(TIMEOUT, sender.send_request(req))
         .await
+        .context("Timeout while waiting for HTTP response")?
         .context("Failed to send HTTP request")?;
 
     // Get response status and headers
@@ -101,7 +114,10 @@ pub async fn http_request_with_max_response_size(
 
     // Get response body piece by piece
     let mut body = Vec::new();
-    while let Some(next) = res.frame().await {
+    while let Some(next) = timeout(TIMEOUT, res.frame())
+        .await
+        .context("Timeout while receiving HTTP response body")?
+    {
         let frame = next.context("Failed to receive next HTTP response chunk")?;
         if let Some(chunk) = frame.data_ref() {
             body.extend_from_slice(chunk);
@@ -112,6 +128,15 @@ pub async fn http_request_with_max_response_size(
     }
 
     Ok((status, headers, body))
+}
+
+pub fn create_tls_client_config(root_cert_store: RootCertStore) -> Result<ClientConfig> {
+    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .context("Failed to select TLS protocol versions")?
+        .with_root_certificates(root_cert_store)
+        .with_no_client_auth();
+    Ok(config)
 }
 
 async fn create_stream(
@@ -133,9 +158,7 @@ async fn create_stream(
     // Create a TLS stream for HTTPS
     let cert_iter = webpki_roots::TLS_SERVER_ROOTS.iter().cloned();
     let root_cert_store = RootCertStore::from_iter(cert_iter);
-    let client_config = ClientConfig::builder()
-        .with_root_certificates(root_cert_store)
-        .with_no_client_auth();
+    let client_config = create_tls_client_config(root_cert_store)?;
     let connector = TlsConnector::from(Arc::new(client_config));
     let dns_name =
         ServerName::try_from(host.to_string()).context("Failed to get DNS name from host")?;

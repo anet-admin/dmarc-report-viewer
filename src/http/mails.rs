@@ -7,14 +7,14 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 pub async fn single_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let lock = state.lock().await;
-    if let Some((_, mail)) = lock.mails.iter().find(|(i, _)| **i == id) {
+    let lock = state.read().await;
+    if let Some(mail) = lock.mails.get(&id) {
         let mail_json = serde_json::to_string(mail).expect("Failed to serialize JSON");
         (
             StatusCode::OK,
@@ -31,10 +31,10 @@ pub async fn single_handler(
 }
 
 pub async fn errors_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let lock = state.lock().await;
+    let lock = state.read().await;
     if !lock.mails.contains_key(&id) {
         return (
             StatusCode::NOT_FOUND,
@@ -62,11 +62,20 @@ pub enum Attachment {
 
 #[derive(Deserialize, Debug)]
 pub struct MailFilters {
+    /// Sender email address to filter by. Case-insensitive.
     sender: Option<String>,
+    /// Attachment filter, for example to show only mails with DMARC reports.
     attachment: Option<Attachment>,
+    /// Filter to only show oversized mails.
     oversized: Option<bool>,
+    /// Filter to only show mails with parsing errors.
     errors: Option<bool>,
+    /// Filter to show only mails with duplicated reports.
     duplicates: Option<bool>,
+    /// Unix timestamp in seconds. Mails older than this are excluded.
+    after: Option<i64>,
+    /// Unix timestamp in seconds. Mails newer than this are excluded.
+    before: Option<i64>,
 }
 
 impl MailFilters {
@@ -80,19 +89,33 @@ impl MailFilters {
 }
 
 pub async fn list_handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     mut filters: Query<MailFilters>,
 ) -> impl IntoResponse {
     // Remove URL encoding from strings in filters
     filters.url_decode();
 
-    let lock = state.lock().await;
+    let lock = state.read().await;
     let mails: Vec<&Mail> = lock
         .mails
         .values()
         .filter(|m| {
             if let Some(queried_sender) = &filters.sender {
                 m.sender.to_lowercase() == *queried_sender
+            } else {
+                true
+            }
+        })
+        .filter(|m| {
+            if let Some(after) = filters.after {
+                m.date >= after
+            } else {
+                true
+            }
+        })
+        .filter(|m| {
+            if let Some(before) = filters.before {
+                m.date <= before
             } else {
                 true
             }
