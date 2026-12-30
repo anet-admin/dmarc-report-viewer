@@ -13,6 +13,10 @@ pub struct Mail {
     pub account: String,
     /// IMAP Folder of that contained this mail
     pub folder: String,
+    /// Configured folder that was scanned to find this mail.
+    /// Differs from the folder for mails that were found in one of its sub-folders.
+    #[serde(skip)]
+    pub source_folder: String,
     /// UID of the mail provided by the IMAP server
     pub uid: u32,
     /// Size of the mail in bytes
@@ -122,9 +126,12 @@ mod tests {
 
     #[test]
     fn q_decode_test() {
+        // Cases without encoding
         assert_eq!(q_decode("").unwrap(), Vec::<u8>::new());
         assert_eq!(q_decode("abc").unwrap(), vec![b'a', b'b', b'c']);
         assert_eq!(q_decode("_").unwrap(), vec![0x20]);
+
+        // Valid decoding tests
         assert_eq!(
             q_decode("=00=ff=AA_abc").unwrap(),
             vec![0x00, 0xff, 0xaa, 0x20, b'a', b'b', b'c']
@@ -139,6 +146,7 @@ mod tests {
         assert!(q_decode("=aä").is_err());
         assert!(q_decode("=ä").is_err());
         assert!(q_decode("=a").is_err());
+        assert!(q_decode("=a€").is_err());
     }
 
     #[test]

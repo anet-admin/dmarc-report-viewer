@@ -1,7 +1,4 @@
-use crate::dmarc::DkimResultType;
-use crate::dmarc::DmarcResultType;
 use crate::dmarc::RecordType;
-use crate::dmarc::SpfResultType;
 use crate::state::AppState;
 use crate::tls::FailureResultType;
 use axum::extract::State;
@@ -14,7 +11,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 #[derive(Serialize, PartialEq, Eq, Hash)]
 enum Issue {
@@ -59,10 +56,10 @@ struct Source {
     details: SourceDetails,
 }
 
-pub async fn handler(State(state): State<Arc<Mutex<AppState>>>) -> impl IntoResponse {
+pub async fn handler(State(state): State<Arc<RwLock<AppState>>>) -> impl IntoResponse {
     let mut ip_map = HashMap::new();
     {
-        let locked_state = state.lock().await;
+        let locked_state = state.read().await;
 
         // Get source IPs from DMARC reports
         for report in locked_state.dmarc_reports.values() {
@@ -76,7 +73,7 @@ pub async fn handler(State(state): State<Arc<Mutex<AppState>>>) -> impl IntoResp
                 });
 
                 // Update count
-                details.count += record.row.count;
+                details.count += 1;
 
                 // Detect any issues
                 detect_dmarc_issues(record, &mut details.issues);
@@ -108,7 +105,7 @@ pub async fn handler(State(state): State<Arc<Mutex<AppState>>>) -> impl IntoResp
                     });
 
                     // Update count
-                    details.count += failure.failed_session_count;
+                    details.count += 1;
 
                     // Add issue type
                     details.issues.insert(match failure.result_type {
@@ -151,27 +148,16 @@ pub async fn handler(State(state): State<Arc<Mutex<AppState>>>) -> impl IntoResp
 }
 
 fn detect_dmarc_issues(record: &RecordType, issues: &mut HashSet<Issue>) {
-    if let Some(dkim) = &record.row.policy_evaluated.dkim
-        && *dkim != DmarcResultType::Pass
-    {
+    if record.has_dkim_policy_issue() {
         issues.insert(Issue::DkimPolicy);
     }
-    if let Some(spf) = &record.row.policy_evaluated.spf
-        && *spf != DmarcResultType::Pass
-    {
+    if record.has_spf_policy_issue() {
         issues.insert(Issue::SpfPolicy);
     }
-    if let Some(dkim) = &record.auth_results.dkim
-        && dkim.iter().any(|x| x.result != DkimResultType::Pass)
-    {
+    if record.has_dkim_auth_issue() {
         issues.insert(Issue::DkimAuth);
     }
-    if record
-        .auth_results
-        .spf
-        .iter()
-        .any(|x| x.result != SpfResultType::Pass)
-    {
+    if record.has_spf_auth_issue() {
         issues.insert(Issue::SpfAuth);
     }
 }

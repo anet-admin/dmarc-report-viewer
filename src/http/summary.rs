@@ -4,18 +4,28 @@ use crate::tls::{FailureResultType, PolicyType, TlsResultType};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
-use chrono::{DateTime, Duration, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 #[derive(Deserialize, Debug)]
 pub struct SummaryFilters {
     /// Number of hours from current time backwards to include.
     /// Everything older will be excluded.
     /// None or a value of zero means the filter is disabled!
+    /// If combined with `after`, the more restrictive filter wins.
     time_span: Option<u64>,
+
+    /// Unix timestamp in seconds.
+    /// If set, reports ending before this are excluded.
+    /// If combined with `time_span`, the more restrictive filter wins.
+    after: Option<i64>,
+
+    /// Unix timestamp in seconds.
+    /// If set, reports beginning after this are excluded.
+    before: Option<i64>,
 
     /// Domain to be filtered. Other domains will be ignored.
     /// None means the filter is disabled!
@@ -30,47 +40,47 @@ impl SummaryFilters {
             .and_then(|s| urlencoding::decode(s).ok())
             .map(|s| s.to_string());
     }
+
+    /// Combines `after` and `time_span` into a single lower time limit.
+    /// The more restrictive value wins.
+    /// Returns a Unix timestamp in seconds.
+    fn effective_after(&self, now: i64) -> Option<i64> {
+        let time_span_start = match self.time_span {
+            None | Some(0) => None,
+            Some(hours) => {
+                let secs = hours.saturating_mul(3600);
+                Some(now.saturating_sub_unsigned(secs))
+            }
+        };
+
+        // None is always smaller than Some, so this picks the latest existing limit
+        self.after.max(time_span_start)
+    }
 }
 
 pub async fn handler(
-    State(state): State<Arc<Mutex<AppState>>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     mut filters: Query<SummaryFilters>,
 ) -> impl IntoResponse {
     filters.url_decode();
-    let guard = state.lock().await;
-    let threshold = filters.time_span.and_then(threshold_from_hours);
+    let guard = state.read().await;
     let summary = Summary::new(
         guard.mails.len(),
-        Files {
-            xml: guard.xml_files,
-            json: guard.json_files,
-        },
         Reports {
             dmarc: &guard.dmarc_reports,
             tls: &guard.tls_reports,
         },
         guard.last_update,
-        threshold,
+        guard.next_update,
+        filters.effective_after(Utc::now().timestamp()),
+        filters.before,
         filters.domain.clone(),
     );
     Json(summary)
 }
 
-/// Get the point in time that is the given number of hours in the past.
-/// Zero or values too big to be represented mean that there is no threshold.
-fn threshold_from_hours(hours: u64) -> Option<DateTime<Utc>> {
-    if hours == 0 {
-        return None;
-    }
-    let time_span = Duration::try_hours(i64::try_from(hours).ok()?)?;
-    Utc::now().checked_sub_signed(time_span)
-}
-
 #[derive(Serialize, Default, Clone)]
 pub struct DmarcSummary {
-    /// Number of XML files found in mails from IMAPinbox
-    pub files: usize,
-
     /// Number of successfully parsed DMARC reports XML files found in IMAP inbox
     pub reports: usize,
 
@@ -95,9 +105,6 @@ pub struct DmarcSummary {
 
 #[derive(Serialize, Default, Clone)]
 pub struct TlsSummary {
-    /// Number of JSON files found in mails from IMAP inbox
-    pub files: usize,
-
     /// Number of successfully parsed SMTP TLS reports JSON files found in IMAP inbox
     pub reports: usize,
 
@@ -123,14 +130,6 @@ pub struct TlsSummary {
     pub tlsa_failure_types: HashMap<FailureResultType, usize>,
 }
 
-pub struct Files {
-    /// Number of XML files found in mails from IMAP inbox
-    pub xml: usize,
-
-    /// Number of JSON files found in mails from IMAP inbox
-    pub json: usize,
-}
-
 pub struct Reports<'a> {
     /// Parsed DMARC reports with mail UID and corresponding hash as key
     pub dmarc: &'a BTreeMap<String, DmarcReportWithMailId>,
@@ -145,7 +144,10 @@ pub struct Summary {
     pub mails: usize,
 
     /// Unix timestamp with time of last update
-    pub last_update: u64,
+    pub last_update: Option<u64>,
+
+    /// Unix timestamp with time of next update
+    pub next_update: Option<u64>,
 
     /// Information about DMARC reports
     pub dmarc: DmarcSummary,
@@ -157,53 +159,32 @@ pub struct Summary {
 impl Summary {
     pub fn new(
         mails: usize,
-        files: Files,
         reports: Reports,
-        last_update: u64,
-        threshold: Option<DateTime<Utc>>,
+        last_update: Option<u64>,
+        next_update: Option<u64>,
+        after: Option<i64>,
+        before: Option<i64>,
         domain_filter: Option<String>,
     ) -> Self {
-        let dmarc_orgs: HashMap<String, usize> = HashMap::new();
-        let dmarc_domains = HashMap::new();
-        let spf_policy_results: HashMap<DmarcResultType, usize> = HashMap::new();
-        let dkim_policy_results: HashMap<DmarcResultType, usize> = HashMap::new();
-        let spf_auth_results: HashMap<SpfResultType, usize> = HashMap::new();
-        let dkim_auth_results: HashMap<DkimResultType, usize> = HashMap::new();
         let mut dmarc = DmarcSummary {
-            files: files.xml,
             reports: reports.dmarc.len(),
-            orgs: dmarc_orgs,
-            domains: dmarc_domains,
-            spf_policy_results,
-            dkim_policy_results,
-            spf_auth_results,
-            dkim_auth_results,
+            ..Default::default()
         };
 
-        let tls_orgs: HashMap<String, usize> = HashMap::new();
-        let tls_domains = HashMap::new();
-        let policy_types: HashMap<PolicyType, usize> = HashMap::new();
-        let sts_policy_results: HashMap<TlsResultType, usize> = HashMap::new();
-        let tlsa_policy_results: HashMap<TlsResultType, usize> = HashMap::new();
-        let sts_failure_types: HashMap<FailureResultType, usize> = HashMap::new();
-        let tlsa_failure_types: HashMap<FailureResultType, usize> = HashMap::new();
         let mut tls = TlsSummary {
-            files: files.json,
             reports: reports.tls.len(),
-            orgs: tls_orgs,
-            domains: tls_domains,
-            policy_types,
-            sts_policy_results,
-            tlsa_policy_results,
-            sts_failure_types,
-            tlsa_failure_types,
+            ..Default::default()
         };
 
         let domain_filter = domain_filter.map(|d| d.to_lowercase());
         for DmarcReportWithMailId { report, .. } in reports.dmarc.values() {
-            if let Some(threshold) = threshold
-                && i128::from(report.report_metadata.date_range.end)
-                    < i128::from(threshold.timestamp())
+            if let Some(after) = after
+                && i128::from(report.report_metadata.date_range.end) < i128::from(after)
+            {
+                continue;
+            }
+            if let Some(before) = before
+                && i128::from(report.report_metadata.date_range.begin) > i128::from(before)
             {
                 continue;
             }
@@ -213,61 +194,38 @@ impl Summary {
                 continue;
             }
             let domain = report.policy_published.domain.to_lowercase();
-            if let Some(entry) = dmarc.domains.get_mut(&domain) {
-                *entry += 1;
-            } else {
-                dmarc.domains.insert(domain, 1);
-            }
+            *dmarc.domains.entry(domain).or_insert(0) += 1;
             let org = report.report_metadata.org_name.clone();
-            if let Some(entry) = dmarc.orgs.get_mut(&org) {
-                *entry += 1;
-            } else {
-                dmarc.orgs.insert(org, 1);
-            }
+            *dmarc.orgs.entry(org).or_insert(0) += 1;
             for record in &report.record {
                 for r in &record.auth_results.spf {
-                    if let Some(entry) = dmarc.spf_auth_results.get_mut(&r.result) {
-                        *entry += record.row.count;
-                    } else {
-                        dmarc
-                            .spf_auth_results
-                            .insert(r.result.clone(), record.row.count);
-                    }
+                    *dmarc.spf_auth_results.entry(r.result.clone()).or_insert(0) +=
+                        record.row.count;
                 }
                 if let Some(vec) = &record.auth_results.dkim {
                     for r in vec {
-                        if let Some(entry) = dmarc.dkim_auth_results.get_mut(&r.result) {
-                            *entry += record.row.count;
-                        } else {
-                            dmarc
-                                .dkim_auth_results
-                                .insert(r.result.clone(), record.row.count);
-                        }
+                        *dmarc.dkim_auth_results.entry(r.result.clone()).or_insert(0) +=
+                            record.row.count;
                     }
                 }
                 if let Some(result) = &record.row.policy_evaluated.spf {
-                    if let Some(entry) = dmarc.spf_policy_results.get_mut(result) {
-                        *entry += record.row.count;
-                    } else {
-                        dmarc
-                            .spf_policy_results
-                            .insert(result.clone(), record.row.count);
-                    }
+                    *dmarc.spf_policy_results.entry(result.clone()).or_insert(0) +=
+                        record.row.count;
                 }
                 if let Some(result) = &record.row.policy_evaluated.dkim {
-                    if let Some(entry) = dmarc.dkim_policy_results.get_mut(result) {
-                        *entry += record.row.count;
-                    } else {
-                        dmarc
-                            .dkim_policy_results
-                            .insert(result.clone(), record.row.count);
-                    }
+                    *dmarc.dkim_policy_results.entry(result.clone()).or_insert(0) +=
+                        record.row.count;
                 }
             }
         }
         for TlsReportWithMailId { report, .. } in reports.tls.values() {
-            if let Some(threshold) = threshold
-                && report.date_range.end_datetime < threshold
+            if let Some(after) = after
+                && report.date_range.end_datetime.timestamp() < after
+            {
+                continue;
+            }
+            if let Some(before) = before
+                && report.date_range.start_datetime.timestamp() > before
             {
                 continue;
             }
@@ -280,11 +238,7 @@ impl Summary {
                 continue;
             }
             let org = report.organization_name.clone();
-            if let Some(entry) = tls.orgs.get_mut(&org) {
-                *entry += 1;
-            } else {
-                tls.orgs.insert(org, 1);
-            }
+            *tls.orgs.entry(org).or_insert(0) += 1;
             for policy_result in report.policies.iter() {
                 let domain = policy_result.policy.policy_domain.to_lowercase();
                 if let Some(df) = &domain_filter
@@ -292,17 +246,10 @@ impl Summary {
                 {
                     continue;
                 }
-                if let Some(entry) = tls.domains.get_mut(&domain) {
-                    *entry += 1;
-                } else {
-                    tls.domains.insert(domain, 1);
-                }
-                if let Some(entry) = tls.policy_types.get_mut(&policy_result.policy.policy_type) {
-                    *entry += 1;
-                } else {
-                    tls.policy_types
-                        .insert(policy_result.policy.policy_type.clone(), 1);
-                }
+                *tls.domains.entry(domain).or_insert(0) += 1;
+                *tls.policy_types
+                    .entry(policy_result.policy.policy_type.clone())
+                    .or_insert(0) += 1;
                 let (policy_results, failure_types) = match &policy_result.policy.policy_type {
                     PolicyType::Sts => (&mut tls.sts_policy_results, &mut tls.sts_failure_types),
                     PolicyType::Tlsa => (&mut tls.tlsa_policy_results, &mut tls.tlsa_failure_types),
@@ -312,26 +259,13 @@ impl Summary {
                 };
                 let success_count = policy_result.summary.total_successful_session_count;
                 let failure_count = policy_result.summary.total_failure_session_count;
-                if let Some(entry) = policy_results.get_mut(&TlsResultType::Successful) {
-                    *entry += success_count;
-                } else {
-                    policy_results.insert(TlsResultType::Successful, success_count);
-                }
-                if let Some(entry) = policy_results.get_mut(&TlsResultType::Failure) {
-                    *entry += failure_count;
-                } else {
-                    policy_results.insert(TlsResultType::Failure, failure_count);
-                }
+                *policy_results.entry(TlsResultType::Successful).or_insert(0) += success_count;
+                *policy_results.entry(TlsResultType::Failure).or_insert(0) += failure_count;
                 if let Some(failure_details) = &policy_result.failure_details {
                     for failure_detail in failure_details {
-                        if let Some(entry) = failure_types.get_mut(&failure_detail.result_type) {
-                            *entry += failure_detail.failed_session_count;
-                        } else {
-                            failure_types.insert(
-                                failure_detail.result_type.clone(),
-                                failure_detail.failed_session_count,
-                            );
-                        }
+                        *failure_types
+                            .entry(failure_detail.result_type.clone())
+                            .or_insert(0) += failure_detail.failed_session_count;
                     }
                 }
             }
@@ -339,27 +273,9 @@ impl Summary {
         Self {
             mails,
             last_update,
+            next_update,
             dmarc,
             tls,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn threshold() {
-        assert!(threshold_from_hours(0).is_none());
-        let threshold = threshold_from_hours(72).unwrap();
-        assert_eq!((Utc::now() - threshold).num_hours(), 72);
-
-        // Values before 1970 are fine
-        assert!(threshold_from_hours(1_000_000).unwrap().timestamp() < 0);
-
-        // Must not panic for very big values
-        assert!(threshold_from_hours(99_999_999_999).is_none());
-        assert!(threshold_from_hours(u64::MAX).is_none());
     }
 }

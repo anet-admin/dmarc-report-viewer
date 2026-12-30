@@ -10,18 +10,18 @@ use std::net::IpAddr;
 #[serde(rename_all = "camelCase")]
 pub struct Location {
     #[serde(rename = "as")]
-    pub autonomous_system: String,
-    pub country: String,
-    pub city: String,
-    pub country_code: String,
-    pub hosting: bool,
-    pub isp: String,
-    pub lat: f64,
-    pub lon: f64,
-    pub org: String,
-    pub proxy: bool,
-    pub region_name: String,
-    pub timezone: String,
+    pub autonomous_system: Option<String>,
+    pub country: Option<String>,
+    pub city: Option<String>,
+    pub country_code: Option<String>,
+    pub hosting: Option<bool>,
+    pub isp: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub org: Option<String>,
+    pub proxy: Option<bool>,
+    pub region_name: Option<String>,
+    pub timezone: Option<String>,
 }
 
 impl Location {
@@ -64,13 +64,12 @@ mod tests {
             "city":"X","lat":1.5,"lon":2.5,"timezone":"T","isp":"I","org":"O","as":"AS1",
             "proxy":false,"hosting":true,"query":"1.1.1.1"}"#;
         let location = Location::from_json(json).unwrap().unwrap();
-        assert_eq!(location.city, "X");
-        assert_eq!(location.autonomous_system, "AS1");
+        assert_eq!(location.city.as_deref(), Some("X"));
+        assert_eq!(location.autonomous_system.as_deref(), Some("AS1"));
 
         let json = br#"{"status":"fail","query":"192.168.0.1"}"#;
         assert!(Location::from_json(json).unwrap().is_none());
 
-        assert!(Location::from_json(b"{}").is_err());
         assert!(Location::from_json(b"").is_err());
     }
 }

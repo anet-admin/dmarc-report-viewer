@@ -55,13 +55,13 @@ pub async fn get_mails(
                 &token,
                 mailbox,
                 graph_message_id,
-                config.max_mail_size as usize + 1,
+                config.max_mail_size + 1,
             )
             .await
             {
                 Ok(body) => body,
                 Err(err) if is_response_too_big(&err) => {
-                    mail.size = config.max_mail_size as usize + 1;
+                    mail.size = config.max_mail_size + 1;
                     mail.oversized = true;
                     warn!(
                         "Graph mail with UID {} exceeded the maximum mail body size and is oversized",
@@ -75,7 +75,7 @@ pub async fn get_mails(
             };
 
             mail.size = body.len();
-            mail.oversized = body.len() > config.max_mail_size as usize;
+            mail.oversized = body.len() > config.max_mail_size;
             if mail.oversized {
                 warn!(
                     "Graph mail with UID {} was bigger than expected and is oversized",
@@ -318,6 +318,7 @@ fn graph_message_to_mail(message: &GraphMessage, mailbox: &str, folder: &str) ->
         id,
         account: mailbox.to_string(),
         folder: folder.to_string(),
+        source_folder: folder.to_string(),
         body: None,
         uid,
         sender: message

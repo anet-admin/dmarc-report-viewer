@@ -28,13 +28,18 @@ export class App extends LitElement {
         }
 
         main {
-            position: fixed;
-            top: 52px;
-            bottom: 0px;
-            left: 0px;
-            right: 0px;
             padding: 15px;
-            overflow-y: auto;
+        }
+
+        @media screen {
+            main {
+                position: fixed;
+                top: 52px;
+                bottom: 0px;
+                left: 0px;
+                right: 0px;
+                overflow-y: auto;
+            }
         }
     `];
 
@@ -60,17 +65,13 @@ export class App extends LitElement {
     async onHashChange() {
         let hash = document.location.hash;
 
-        // Split off and parse query params behind route
+        // Parse hash query params with standard form-query decoding (+ means space).
         const sep = hash.indexOf("?");
         this.params = {};
         if (sep != -1) {
-            const param = hash.substring(sep + 1).split("&");
-            param.forEach((param) => {
-                const keyValue = param.split("=");
-                if (keyValue.length === 2) {
-                    this.params[keyValue[0]] = keyValue[1];
-                }
-            });
+            for (const [key, value] of new URLSearchParams(hash.substring(sep + 1))) {
+                this.params[key] = value;
+            }
             hash = hash.substring(0, sep);
         }
 
@@ -122,7 +123,7 @@ export class App extends LitElement {
         }
 
         return html`
-            <nav>
+            <nav class="print-hide">
                 <a class="${this.component === "dashboard" ? "active" : ""}" href="#/dashboard">Dashboard</a>
                 <a class="${this.component === "mails" || this.component === "mail" ? "active" : ""}" href="#/mails">Mails</a>
                 <a class="${this.component === "dmarc-reports" || this.component === "dmarc-report" ? "active" : ""}" href="#/dmarc-reports">DMARC<span class="xs-hidden">&nbsp;Reports</span></a>

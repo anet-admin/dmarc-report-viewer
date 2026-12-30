@@ -48,18 +48,29 @@ pub struct Configuration {
 
     /// IMAP folder, will be used to look for all kinds of reports (DMARC and SMTP TLS).
     /// Will be only used if the dedicated folders for TLS and DMARC are not set!
+    /// See IMAP folder depth setting when you also want to scan sub-folders for mails.
     #[arg(long, env, default_value = "INBOX")]
     pub imap_folder: String,
 
     /// Optional IMAP folder (will be only checked for DMARC reports).
     /// Will disable the normal default folder when set.
+    /// See IMAP folder depth setting when you also want to scan sub-folders for mails.
     #[arg(long, env)]
     pub imap_folder_dmarc: Option<String>,
 
     /// Optional IMAP folder (will be only checked for SMTP TLS reports)
     /// Will disable the normal default folder when set.
+    /// See IMAP folder depth setting when you also want to scan sub-folders for mails.
     #[arg(long, env)]
     pub imap_folder_tls: Option<String>,
+
+    /// Maximum depth for recursive scanning of IMAP folders.
+    /// The default value 0 disables recursive scanning and ignores all sub-folders.
+    /// A depth of 1 will additionally scan the direct sub-folders of the configured folders,
+    /// a depth of 2 will also include their sub-folders, etc.
+    /// Applies to the single default IMAP folder as well as the dedicated DMARC and TLS folders.
+    #[arg(long, env, default_value_t = 0)]
+    pub imap_folder_depth: usize,
 
     /// Method of requesting the mail body from the IMAP server.
     /// The default should work for most IMAP servers.
@@ -223,8 +234,14 @@ pub struct Configuration {
     pub disable_duplicate_filter: bool,
 
     /// Maximum mail size in bytes, anything bigger will be ignored and not parsed
-    #[arg(long, env, default_value_t = 1024 * 1024 * 1)]
-    pub max_mail_size: u32,
+    #[arg(long, env, default_value_t = 1000 * 1000 * 1)]
+    pub max_mail_size: usize,
+
+    /// Maximum uncompressed file size for mail attachments.
+    /// The DMARC XML and SMTP TLS JSON report files are often compressed and their
+    /// maximum uncompressed size needs to be limited to avoid compression bomb attacks.
+    #[arg(long, env, default_value_t = 1000 * 1000 * 20)]
+    pub max_uncompressed_size: usize,
 
     /// URL for optional web hook that is called via HTTP when a new mail is detected.
     /// Please note that this app does not have a persistent store for already known mails.
@@ -297,6 +314,7 @@ impl Configuration {
         info!("IMAP Folder: {}", self.imap_folder);
         info!("IMAP DMARC Folder: {:?}", self.imap_folder_dmarc);
         info!("IMAP TLS Folder: {:?}", self.imap_folder_tls);
+        info!("IMAP Folder Depth: {}", self.imap_folder_depth);
         info!("IMAP Check Interval: {} seconds", self.imap_check_interval);
         info!(
             "IMAP Schedule: {}",
@@ -394,10 +412,10 @@ impl Configuration {
             self.entra_allow_insecure_http
         );
 
-        info!("HTTPS Enabled: {}", self.https_auto_cert);
-        info!("HTTPS Domain: {:?}", self.https_auto_cert_domain);
-        info!("HTTPS Mail: {:?}", self.https_auto_cert_mail);
-        info!("HTTPS Cache Dir: {:?}", self.https_auto_cert_cache);
+        info!("HTTPS Cert. Enabled: {}", self.https_auto_cert);
+        info!("HTTPS Cert. Domain: {:?}", self.https_auto_cert_domain);
+        info!("HTTPS Cert. Mail: {:?}", self.https_auto_cert_mail);
+        info!("HTTPS Cert. Cache Dir: {:?}", self.https_auto_cert_cache);
 
         info!(
             "Disable Duplicate Filter: {}",
@@ -411,7 +429,7 @@ impl Configuration {
         info!(
             "Mail Web Hook Headers: {}",
             if self.mail_web_hook_headers.is_some() {
-                "Hidden"
+                "***"
             } else {
                 "None"
             }
@@ -419,11 +437,13 @@ impl Configuration {
         info!(
             "Mail Web Hook Body: {}",
             if self.mail_web_hook_body.is_some() {
-                "Hidden"
+                "***"
             } else {
                 "None"
             }
         );
+        info!("DNS Server: {}", self.dns_server);
+        info!("DNS Timeout: {}", self.dns_timeout);
     }
 
     fn validate(&self) -> Result<(), String> {
