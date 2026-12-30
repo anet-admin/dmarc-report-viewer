@@ -1,4 +1,5 @@
 mod dmarc_reports;
+mod insights;
 mod ips;
 mod mails;
 mod metrics;
@@ -58,6 +59,7 @@ pub async fn run_http_server(config: &Configuration, state: Arc<RwLock<AppState>
         .route("/tls-reports/{id}", get(tls_reports::single_handler))
         .route("/tls-reports/{id}/json", get(tls_reports::json_handler))
         .route("/sources", get(sources::handler))
+        .route("/insights", get(insights::handler))
         .route("/ips/{ip}/dns", get(ips::dns_single_handler))
         .route("/ips/dns/batch", post(ips::dns_batch_handler))
         .route("/ips/{ip}/location", get(ips::to_location_handler))

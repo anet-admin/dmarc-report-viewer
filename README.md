@@ -37,6 +37,8 @@ You can find more screenshots [here](screenshots/screenshots.md).
 - [x] Summary with charts for domains, organizations and passed/failed checks
 - [x] Filter chart summaries by domain or time span
 - [x] Viewing of ranked sources/IPs by domain and report type
+- [x] Insights that separate own misconfigured senders from forwarded and fake mails
+- [x] Shows which domains are ready for a stricter DMARC policy
 - [x] Viewing filtered lists of reports
 - [x] Viewing of individual reports
 - [x] Export reports as XML or JSON documents
@@ -138,6 +140,24 @@ Note that on Linux, this will bind to both IPv4 and IPv6 by default.
 By default, the application requires you to set a password to secure access via basic HTTP authentication.
 If you want to use other access controls (e.g. via a reverse proxy),
 you can disable basic authentication by setting an empty string as the password.
+
+### Insights
+The insights page sorts all senders from the DMARC reports by what you should do about them.
+It learns your own servers and services from mails that already passed DMARC, so no configuration is needed.
+Mails that failed are then sorted into these groups:
+* Your own senders that are not set up correctly
+* Unknown senders that might be one of your services
+* Fake senders without any link to your domain
+* Harmless failures, for example caused by forwarding
+
+The reports contain only limited information, so this is a best guess. The page always shows the reason.
+You can use two optional settings to correct it:
+* `KNOWN_SENDERS`: Your own senders. Failed mails are always shown as something to fix.
+* `IGNORED_SENDERS`: Failed mails from these senders do not need any attention.
+
+Both expect a list separated by commas with IPs or domains, for example `newsletter.example,192.0.2.1`.
+Domains also include all their sub-domains and only match if the sender passed SPF or DKIM for the domain.
+Names marked as `from reverse DNS` cannot be used, since they are not verified. Use the IP for such senders.
 
 ### DNS Server
 The app uses a lightweight asynchronous DNS client to look up hostnames for IP addresses.

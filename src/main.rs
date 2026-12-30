@@ -13,6 +13,7 @@ mod health_check;
 mod http;
 mod http_client;
 mod imap;
+mod insights;
 mod mail;
 mod state;
 mod tls;
