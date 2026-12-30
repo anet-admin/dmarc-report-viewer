@@ -32,12 +32,18 @@ export class App extends LitElement {
         }
 
         @media screen {
-            main {
+            :host {
                 position: fixed;
-                top: 52px;
+                top: 0px;
                 bottom: 0px;
                 left: 0px;
                 right: 0px;
+                display: flex;
+                flex-direction: column;
+            }
+
+            main {
+                flex: 1;
                 overflow-y: auto;
             }
         }
@@ -93,6 +99,8 @@ export class App extends LitElement {
             this.mailId = hash.substring(8);
         } else if (hash == "#/sources") {
             this.component = "sources";
+        } else if (hash == "#/insights") {
+            this.component = "insights";
         } else if (hash == "#/about") {
             this.component = "about";
         } else {
@@ -116,6 +124,8 @@ export class App extends LitElement {
             component = html`<drv-mail id="${this.mailId}"></drv-mail>`;
         } else if (this.component == "sources") {
             component = html`<drv-sources .params="${this.params}"></drv-sources>`;
+        } else if (this.component == "insights") {
+            component = html`<drv-insights .params="${this.params}"></drv-insights>`;
         } else if (this.component == "about") {
             component = html`<drv-about></drv-about>`;
         } else {
@@ -125,6 +135,7 @@ export class App extends LitElement {
         return html`
             <nav class="print-hide">
                 <a class="${this.component === "dashboard" ? "active" : ""}" href="#/dashboard">Dashboard</a>
+                <a class="${this.component === "insights" ? "active" : ""}" href="#/insights">Insights</a>
                 <a class="${this.component === "mails" || this.component === "mail" ? "active" : ""}" href="#/mails">Mails</a>
                 <a class="${this.component === "dmarc-reports" || this.component === "dmarc-report" ? "active" : ""}" href="#/dmarc-reports">DMARC<span class="xs-hidden">&nbsp;Reports</span></a>
                 <a class="${this.component === "tls-reports" || this.component === "tls-report" ? "active" : ""}" href="#/tls-reports"><span class="xs-hidden">SMTP&nbsp;</span>TLS<span class="xs-hidden">&nbsp;Reports</span></a>

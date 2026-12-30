@@ -124,6 +124,11 @@ const STATIC_FILES: &[StaticFile] = &[
         data: include_bytes!("../../ui/components/mail.js"),
     },
     StaticFile {
+        http_path: "/components/insights.js",
+        file_path: "ui/components/insights.js",
+        data: include_bytes!("../../ui/components/insights.js"),
+    },
+    StaticFile {
         http_path: "/components/sources.js",
         file_path: "ui/components/sources.js",
         data: include_bytes!("../../ui/components/sources.js"),

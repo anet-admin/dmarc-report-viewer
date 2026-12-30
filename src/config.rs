@@ -1,8 +1,9 @@
+use crate::insights::SenderList;
 use clap::{Parser, ValueEnum};
 use cron::Schedule;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use tracing::{Level, info};
+use tracing::{Level, info, warn};
 
 pub const HTTP_DEFAULT_PORT: u16 = 8080;
 pub const HTTP_DEFAULT_BINDING: &str = "0.0.0.0";
@@ -280,6 +281,18 @@ pub struct Configuration {
     #[arg(long, env)]
     pub mail_web_hook_body: Option<String>,
 
+    /// Optional list of own senders, separated by comma.
+    /// Failed mails from these senders are always listed as something that needs to be fixed.
+    /// Supports IPs and domains (including sub-domains) that passed SPF or DKIM.
+    /// Example: `newsletter.example,192.0.2.1`
+    #[arg(long, env, value_delimiter = ',')]
+    pub known_senders: Vec<String>,
+
+    /// Optional list of senders, separated by comma, whose failed mails can be ignored.
+    /// Uses the same format as the list of known senders.
+    #[arg(long, env, value_delimiter = ',')]
+    pub ignored_senders: Vec<String>,
+
     /// DNS server address for resolving IPs to hostnames.
     /// Default is 1.1.1.1:53, which is the public Cloudflare DNS server.
     /// Do not forget to add the suffix with the port using a colon.
@@ -442,6 +455,13 @@ impl Configuration {
                 "None"
             }
         );
+        info!("Known Senders: {:?}", self.known_senders);
+        info!("Ignored Senders: {:?}", self.ignored_senders);
+        for entry in self.known_senders.iter().chain(&self.ignored_senders) {
+            if !entry.trim().is_empty() && !SenderList::is_valid_entry(entry) {
+                warn!("Sender '{entry}' is neither an IP nor a domain and will not be used");
+            }
+        }
         info!("DNS Server: {}", self.dns_server);
         info!("DNS Timeout: {}", self.dns_timeout);
     }

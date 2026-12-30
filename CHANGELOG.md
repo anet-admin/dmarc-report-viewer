@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 * Merged upstream version 2.7.3.
+* Added insights page that sorts senders by what should be done about them: own senders to fix, unknown senders to check,
+  fake senders and harmless failures caused by forwarding. Optional corrections are possible with `KNOWN_SENDERS` and `IGNORED_SENDERS`.
+* The insights page also shows for each domain if it is ready for a stricter DMARC policy.
 * Fixed crash of the background update task caused by mails with unencoded multi-byte characters in Q-encoded subjects.
   A single mail was able to stop all further updates until the next restart of the application.
 * Fixed that reports in sub-folders of dedicated DMARC and SMTP TLS folders were ignored when using `IMAP_FOLDER_DEPTH`.
