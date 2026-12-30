@@ -16,6 +16,9 @@ const GRAPH_RESOURCE: &str = "https://graph.microsoft.com";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/.default";
 const GRAPH_BASE_URL: &str = "https://graph.microsoft.com/v1.0";
 
+/// Pages contain the metadata of up to 999 messages, each with any number of recipients
+const MAX_PAGE_SIZE: usize = 16 * 1024 * 1024;
+
 pub async fn get_mails(
     config: &Configuration,
     graph_folder: &str,
@@ -198,7 +201,7 @@ async fn list_messages(
     let mut graph_message_ids = HashMap::new();
 
     loop {
-        let response: GraphMessagesResponse = graph_request_json(token, &url, 1024 * 1024)
+        let response: GraphMessagesResponse = graph_request_json(token, &url, MAX_PAGE_SIZE)
             .await
             .context("Failed to request message page from Microsoft Graph")?;
         for message in response.value {

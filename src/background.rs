@@ -293,7 +293,7 @@ async fn bg_update(
     if !parsing_errors.is_empty() {
         warn!(
             "Failed to parse {} XML or JSON file(s) as DMARC or SMTP TLS report(s)",
-            parsing_errors.len()
+            parsing_errors.values().map(Vec::len).sum::<usize>()
         );
     }
 

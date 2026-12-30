@@ -465,7 +465,13 @@ impl Configuration {
             }
         }
         if self.web_auth_mode == WebAuthMode::Basic {
-            required("HTTP_SERVER_PASSWORD", &self.http_server_password)?;
+            // An empty password is allowed and disables the authentication,
+            // but this needs to be an explicit decision by the user!
+            if self.http_server_password.is_none() {
+                return Err(String::from(
+                    "HTTP_SERVER_PASSWORD is required (use an empty string to disable authentication)",
+                ));
+            }
         }
         Ok(())
     }
@@ -519,4 +525,24 @@ pub enum WebAuthMode {
     #[default]
     Basic,
     Entra,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(extra_args: &[&str]) -> Result<(), String> {
+        let mut args = vec!["app", "--imap-host=h", "--imap-user=u", "--imap-password=p"];
+        args.extend(extra_args);
+        Configuration::try_parse_from(args).unwrap().validate()
+    }
+
+    #[test]
+    fn basic_auth_password() {
+        assert!(validate(&[]).is_err());
+        assert!(validate(&["--http-server-password=secret"]).is_ok());
+
+        // Explicit empty password disables basic auth
+        assert!(validate(&["--http-server-password="]).is_ok());
+    }
 }

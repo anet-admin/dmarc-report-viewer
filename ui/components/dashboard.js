@@ -273,12 +273,10 @@ export class Dashboard extends LitElement {
     sortedMap(map) {
         const keys = Object.keys(map);
         keys.sort((a, b) => {
-            if (map[a] < map[b])
-                return 1;
-            if (map[a] > map[b])
-                return -1;
+            if (map[a] !== map[b])
+                return map[b] - map[a];
             else
-                return b;
+                return a.localeCompare(b);
         });
         const newMap = {};
         keys.forEach(k => newMap[k] = map[k]);
@@ -333,7 +331,7 @@ export class Dashboard extends LitElement {
             },
             options: {
                 onClick: function (event, element) {
-                    if (onLabelClick) {
+                    if (onLabelClick && element.length > 0) {
                         const label = labels[element[0].index];
                         onLabelClick(label);
                     }

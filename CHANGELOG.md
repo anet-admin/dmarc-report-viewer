@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+* Fixed crash of the background update task caused by mails with malformed encoded words in the subject.
+  A single mail was able to stop all further updates until the next restart of the application.
+* Fixed missing HTML escaping of error details on the Entra sign-in error page (reflected XSS).
+  The `/auth/*` routes are now also only available when the Entra authentication mode is active.
+* Fixed open redirect in Entra sign-in using backslashes or control characters in the return path.
+* Fixed Entra session lookup for requests with multiple or malformed cookies.
+* Fixed that basic authentication could no longer be disabled with an empty password.
+* Fixed that dedicated Microsoft Graph folders for DMARC and SMTP TLS were not limited to the expected report type.
+* Fixed errors when listing Microsoft Graph folders with a lot of mails or recipients.
+* Added timeouts for outgoing HTTP requests, unresponsive servers were able to block updates forever.
+* Added limit of 64 MB for the unpacked size of all reports in a mail to protect against decompression bombs.
+* Fixed DNS lookups for IPs with multiple host names or CNAME records and for DNS servers with IPv6 address.
+* Fixed whois lookups for responses that are not UTF-8 encoded or contain unreachable referral servers.
+* Fixed location lookup for private IPs, which now reports a missing location instead of an internal error.
+* Fixed crash of summary requests with very big time spans.
+* Fixed SMTP TLS summary to ignore policies for other domains when filtering by domain.
+* Fixed escaping of domain names in metrics.
+* Fixed DMARC report details not showing the type of policy override reasons and results like `none` or `neutral`.
+* Fixed mixed up mail sources in the UI when changing the filter during DNS lookups.
+* Updated Cargo dependencies, including security fixes for `quick-xml`, `zip`, `rustls`, `rustls-webpki`, `h2` and `serde_json`.
+* Switched ID token validation to `aws-lc-rs`, which is already used for TLS, and removed the `rsa` crate (RUSTSEC-2023-0071).
+
 ## [2.5.0] - 2026-04-01
 * Added metrics for SMTP TLS and DMARC reports labeled by domain (see issue #60).
 * Removed no longer needed override for `imap-proto` crate.

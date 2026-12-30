@@ -4,7 +4,7 @@ use crate::tls::{FailureResultType, PolicyType, TlsResultType};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -38,12 +38,7 @@ pub async fn handler(
 ) -> impl IntoResponse {
     filters.url_decode();
     let guard = state.lock().await;
-    let mut time_span = None;
-    if let Some(hours) = filters.time_span
-        && hours > 0
-    {
-        time_span = Some(Duration::hours(hours as i64));
-    }
+    let threshold = filters.time_span.and_then(threshold_from_hours);
     let summary = Summary::new(
         guard.mails.len(),
         Files {
@@ -55,10 +50,20 @@ pub async fn handler(
             tls: &guard.tls_reports,
         },
         guard.last_update,
-        time_span,
+        threshold,
         filters.domain.clone(),
     );
     Json(summary)
+}
+
+/// Get the point in time that is the given number of hours in the past.
+/// Zero or values too big to be represented mean that there is no threshold.
+fn threshold_from_hours(hours: u64) -> Option<DateTime<Utc>> {
+    if hours == 0 {
+        return None;
+    }
+    let time_span = Duration::try_hours(i64::try_from(hours).ok()?)?;
+    Utc::now().checked_sub_signed(time_span)
 }
 
 #[derive(Serialize, Default, Clone)]
@@ -155,7 +160,7 @@ impl Summary {
         files: Files,
         reports: Reports,
         last_update: u64,
-        time_span: Option<Duration>,
+        threshold: Option<DateTime<Utc>>,
         domain_filter: Option<String>,
     ) -> Self {
         let dmarc_orgs: HashMap<String, usize> = HashMap::new();
@@ -194,12 +199,11 @@ impl Summary {
             tlsa_failure_types,
         };
 
-        let threshold = time_span.map(|d| (Utc::now() - d).timestamp() as u64);
-        let threshold_datetime = time_span.map(|d| Utc::now() - d);
         let domain_filter = domain_filter.map(|d| d.to_lowercase());
         for DmarcReportWithMailId { report, .. } in reports.dmarc.values() {
             if let Some(threshold) = threshold
-                && report.report_metadata.date_range.end < threshold
+                && i128::from(report.report_metadata.date_range.end)
+                    < i128::from(threshold.timestamp())
             {
                 continue;
             }
@@ -262,8 +266,8 @@ impl Summary {
             }
         }
         for TlsReportWithMailId { report, .. } in reports.tls.values() {
-            if let Some(threshold_datetime) = threshold_datetime
-                && report.date_range.end_datetime < threshold_datetime
+            if let Some(threshold) = threshold
+                && report.date_range.end_datetime < threshold
             {
                 continue;
             }
@@ -283,6 +287,11 @@ impl Summary {
             }
             for policy_result in report.policies.iter() {
                 let domain = policy_result.policy.policy_domain.to_lowercase();
+                if let Some(df) = &domain_filter
+                    && domain != *df
+                {
+                    continue;
+                }
                 if let Some(entry) = tls.domains.get_mut(&domain) {
                     *entry += 1;
                 } else {
@@ -333,5 +342,24 @@ impl Summary {
             dmarc,
             tls,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threshold() {
+        assert!(threshold_from_hours(0).is_none());
+        let threshold = threshold_from_hours(72).unwrap();
+        assert_eq!((Utc::now() - threshold).num_hours(), 72);
+
+        // Values before 1970 are fine
+        assert!(threshold_from_hours(1_000_000).unwrap().timestamp() < 0);
+
+        // Must not panic for very big values
+        assert!(threshold_from_hours(99_999_999_999).is_none());
+        assert!(threshold_from_hours(u64::MAX).is_none());
     }
 }

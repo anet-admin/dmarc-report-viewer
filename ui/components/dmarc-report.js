@@ -81,7 +81,7 @@ export class DmarcReport extends LitElement {
             return html`<span class="badge badge-negative">${result}</span>`;
         } else if (result === "pass") {
             return html`<span class="badge badge-positive">${result}</span>`;
-        } else if (result !== null || result !== undefined) {
+        } else if (result === null || result === undefined) {
             return html`<span class="faded">n/a</span>`;
         } else {
             return html`<span class="badge">${result}</span>`;
@@ -374,7 +374,7 @@ export class DmarcReport extends LitElement {
                         <td>
                             ${record.row.policy_evaluated.reason ?
                                 record.row.policy_evaluated.reason.map(
-                                    (reason) => html`${reason.kind} ${reason.comment}`
+                                    (reason) => html`${reason.type} ${reason.comment} `
                                 ) : html`<span class="na">n/a</span>`
                             }
                         </td>

@@ -6,6 +6,9 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
+/// Maximum number of supported records for each section of a response
+const MAX_RECORDS: usize = 32;
+
 pub struct DnsClient {
     server: SocketAddr,
     next_id: AtomicU16,
@@ -51,9 +54,9 @@ impl DnsClient {
             .context("Failed to send/receive DNS data")?;
 
         // Parse the data as a message
-        let mut answers = [ResourceRecord::default(); 1];
-        let mut authorities = [ResourceRecord::default(); 1];
-        let mut additionals = [ResourceRecord::default(); 1];
+        let mut answers = [ResourceRecord::default(); MAX_RECORDS];
+        let mut authorities = [ResourceRecord::default(); MAX_RECORDS];
+        let mut additionals = [ResourceRecord::default(); MAX_RECORDS];
         let message = Message::read(
             &response,
             &mut questions,
@@ -71,15 +74,15 @@ impl DnsClient {
             message.id()
         );
 
-        // Read the answer from the message
-        let Some(answer) = message.answers().first() else {
+        // Read the first matching answer from the message.
+        // There might be also other types, for example CNAMEs for delegated reverse zones.
+        let Some(answer) = message
+            .answers()
+            .iter()
+            .find(|answer| answer.ty() == ResourceType::Ptr)
+        else {
             return Ok(None);
         };
-
-        // Check the answer type
-        if answer.ty() != ResourceType::Ptr {
-            bail!("Wrong answer type: {:?}", answer.ty())
-        }
 
         // Parse the DNS name
         Ok(Some(
@@ -118,14 +121,24 @@ impl DnsClient {
             .write(&mut buf)
             .context("Failed to serialize DNS message")?;
 
-        // Create a UDP socket
-        let socket = UdpSocket::bind("0.0.0.0:0")
+        // Create a UDP socket with matching address family
+        let local_ip: IpAddr = match self.server {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let socket = UdpSocket::bind((local_ip, 0))
             .await
             .context("Failed to bind UDP socket")?;
 
+        // Only exchange data with the DNS server and ignore any other senders
+        socket
+            .connect(self.server)
+            .await
+            .context("Failed to connect UDP socket")?;
+
         // Send the data
         socket
-            .send_to(&buf[..len], self.server)
+            .send(&buf[..len])
             .await
             .context("Failed to send data")?;
 
@@ -160,4 +173,46 @@ fn parse_dns_name(data: &[u8]) -> Result<String> {
         i += len;
     }
     Ok(labels.join("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Starts a DNS server for a single request that responds with the supplied answers
+    async fn lookup(answers: &[(ResourceType, &[u8])]) -> Result<Option<String>> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = DnsClient::new(socket.local_addr().unwrap(), Duration::from_secs(5));
+        let server = async {
+            let mut buf = vec![0; 1024];
+            let (len, client_addr) = socket.recv_from(&mut buf).await.unwrap();
+            buf.truncate(len);
+            buf[2] |= 0x80; // Response flag
+            buf[7] = answers.len() as u8;
+            for (kind, data) in answers {
+                buf.extend([0xc0, 12]); // Pointer to name in question
+                buf.extend(u16::from(*kind).to_be_bytes());
+                buf.extend([0, 1, 0, 0, 0, 60]); // Class and TTL
+                buf.extend((data.len() as u16).to_be_bytes());
+                buf.extend(*data);
+            }
+            socket.send_to(&buf, client_addr).await.unwrap();
+        };
+        let (result, _) = tokio::join!(client.host_from_ip("1.2.3.4".parse().unwrap()), server);
+        result
+    }
+
+    #[tokio::test]
+    async fn host_from_ip() {
+        let cname = (ResourceType::CName, b"\x01x\x00".as_slice());
+        let first = (ResourceType::Ptr, b"\x01a\x03com\x00".as_slice());
+        let second = (ResourceType::Ptr, b"\x01b\x03com\x00".as_slice());
+
+        assert_eq!(lookup(&[]).await.unwrap(), None);
+        assert_eq!(lookup(&[cname]).await.unwrap(), None);
+        let expected = Some(String::from("a.com"));
+        assert_eq!(lookup(&[first]).await.unwrap(), expected);
+        assert_eq!(lookup(&[first, second]).await.unwrap(), expected);
+        assert_eq!(lookup(&[cname, first]).await.unwrap(), expected);
+    }
 }

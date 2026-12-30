@@ -70,16 +70,18 @@ pub async fn run_http_server(config: &Configuration, state: Arc<Mutex<AppState>>
             config.clone(),
             basic_auth_middleware,
         )),
-        WebAuthMode::Entra => protected_routes.route_layer(middleware::from_fn_with_state(
-            config.clone(),
-            web_auth::entra_auth_middleware,
-        )),
+        WebAuthMode::Entra => protected_routes
+            .route_layer(middleware::from_fn_with_state(
+                config.clone(),
+                web_auth::entra_auth_middleware,
+            ))
+            // After auth middleware because the sign-in itself needs to be unprotected!
+            .route("/auth/login", get(web_auth::login))
+            .route("/auth/callback", get(web_auth::callback))
+            .route("/auth/logout", get(web_auth::logout)),
     };
 
     let make_service = protected_routes
-        .route("/auth/login", get(web_auth::login))
-        .route("/auth/callback", get(web_auth::callback))
-        .route("/auth/logout", get(web_auth::logout))
         .route("/health", get(health)) // After auth middleware so its unprotected!
         .layer(Extension(config.clone()))
         .with_state(state.clone())

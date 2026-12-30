@@ -23,29 +23,34 @@ export class Sources extends LitElement {
     }
 
     async updateSources() {
+        const params = this.params;
         const sourcesResponse = await fetch("sources");
+        let sources = await sourcesResponse.json();
+        if (params !== this.params) {
+            return; // Filters changed in the meantime, a newer update is already running
+        }
         this.filtered = false;
-        this.sources = await sourcesResponse.json();
-        if (this.params.domain) {
-            const lcDomain = this.params.domain.toLowerCase();
-            this.sources = this.sources.filter(s => s.domain.toLowerCase() === lcDomain);
+        if (params.domain) {
+            const lcDomain = params.domain.toLowerCase();
+            sources = sources.filter(s => s.domain.toLowerCase() === lcDomain);
             this.filtered = true;
         }
-        if (this.params.issues) {
-            this.sources = this.sources.filter(s => s.issues.length > 0);
+        if (params.issues) {
+            sources = sources.filter(s => s.issues.length > 0);
             this.filtered = true;
         }
-        if (this.params.type) {
-            this.sources = this.sources.filter(s => s.types.includes(this.params.type));
+        if (params.type) {
+            sources = sources.filter(s => s.types.includes(params.type));
             this.filtered = true;
         }
+        this.sources = sources;
 
         const chunkSize = 100;
         let startOffset = 0;
         let chunk = [];
-        for (let i = 0; i < this.sources.length; i++) {
-            chunk.push(this.sources[i].ip);
-            if (chunk.length >= chunkSize || i === this.sources.length - 1) {
+        for (let i = 0; i < sources.length; i++) {
+            chunk.push(sources[i].ip);
+            if (chunk.length >= chunkSize || i === sources.length - 1) {
                 const batchResponse = await fetch("ips/dns/batch", {
                     method: "POST",
                     headers: { "content-type": "application/json" },
@@ -53,10 +58,13 @@ export class Sources extends LitElement {
                 });
                 const batchResult = await batchResponse.json();
                 for (let i = 0; i < chunk.length; i++) {
-                    this.sources[startOffset + i].dns = batchResult[i];
+                    sources[startOffset + i].dns = batchResult[i];
                 }
                 startOffset += chunk.length;
                 chunk = [];
+                if (params !== this.params) {
+                    return;
+                }
                 this.requestUpdate();
             }
         }

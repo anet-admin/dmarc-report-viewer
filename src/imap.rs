@@ -1,5 +1,6 @@
 use crate::config::Configuration;
 use crate::hasher::create_hash;
+use crate::http_client::create_tls_client_config;
 use crate::mail::{Mail, decode_subject};
 use anyhow::{Context, Result, anyhow, ensure};
 use async_imap::Client;
@@ -14,9 +15,9 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
+use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_util::either::Either;
 use tracing::{debug, info, trace, warn};
 
@@ -276,9 +277,7 @@ async fn create_tls_stream(
         info!("{added} certificate(s) were added to the root store and {ignored} were ignored");
     }
 
-    let client_config = ClientConfig::builder()
-        .with_root_certificates(root_cert_store)
-        .with_no_client_auth();
+    let client_config = create_tls_client_config(root_cert_store)?;
     debug!("Created TLS client config");
 
     let connector = TlsConnector::from(Arc::new(client_config));

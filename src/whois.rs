@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use tracing::debug;
 
 pub struct WhoIsIp {
     regex: Regex,
@@ -52,14 +53,15 @@ impl WhoIsIp {
             .await
             .context("Flushing query timed out")?
             .context("Failed to flush query")?;
-        let mut result = String::new();
-        timeout(self.timeout, client.read_to_string(&mut result))
+        let mut result = Vec::new();
+        timeout(self.timeout, client.read_to_end(&mut result))
             .await
             .context("Reading response timed out")?
             .context("Failed to read response")?;
         Ok(AddrTextPair {
             server_addr,
-            text: result,
+            // Some servers do not use UTF-8 for their responses
+            text: String::from_utf8_lossy(&result).into_owned(),
         })
     }
 
@@ -77,16 +79,22 @@ impl WhoIsIp {
             if let Some(captures) = self.regex.captures(&result.text)
                 && let Some(addr) = captures.get(3)
             {
-                let addr = addr.as_str();
+                let addr = addr.as_str().trim();
                 if addr.ne(&result.server_addr) {
-                    let server =
-                        Server::from_str(addr).context("Failed to parse server address")?;
-                    result = self
-                        .lookup_once(ip, &server)
-                        .await
-                        .context("Secondary whois query failed")?;
-                    follow -= 1;
-                    continue;
+                    let referral = async {
+                        let server =
+                            Server::from_str(addr).context("Failed to parse server address")?;
+                        self.lookup_once(ip, &server).await
+                    };
+                    match referral.await {
+                        Ok(referred) => {
+                            result = referred;
+                            follow -= 1;
+                            continue;
+                        }
+                        // Keep the result we already have if the referral does not work
+                        Err(err) => debug!("Failed to follow whois referral to {addr}: {err:#}"),
+                    }
                 }
             }
             break;

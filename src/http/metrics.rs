@@ -19,7 +19,7 @@ pub async fn handler(State(state): State<Arc<Mutex<AppState>>>) -> impl IntoResp
         .duration_since(SystemTime::UNIX_EPOCH)
         .expect("Failed to get Unix time stamp")
         .as_secs()
-        - start_time;
+        .saturating_sub(start_time); // The system clock might have been adjusted
     let last_update = lock.last_update;
     let last_update_duration = lock.last_update_duration;
 
@@ -75,9 +75,31 @@ fn format_labeled_metric(
 ) -> String {
     let mut result = String::new();
     for (label_value, value) in data {
+        // The values are coming from the reports and might contain special characters
+        let label_value = label_value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
         result.push_str(&format!(
             "{metric_name}{{{label_name}=\"{label_value}\"}} {value}\n"
         ));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labeled_metric() {
+        let data = BTreeMap::from([
+            (String::from("example.com"), 2),
+            (String::from("a\"b\\c\nd"), 1),
+        ]);
+        assert_eq!(
+            format_labeled_metric(&data, "reports", "domain"),
+            "reports{domain=\"a\\\"b\\\\c\\nd\"} 1\nreports{domain=\"example.com\"} 2\n"
+        );
+    }
 }
